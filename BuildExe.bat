@@ -8,13 +8,18 @@ python -m pip install --upgrade pyinstaller pywebview pillow numpy
 if errorlevel 1 goto fail
 python -m PyInstaller --noconfirm --clean --windowed --onedir --name KFCharacterTool ^
   --icon "%~dp0icon.ico" --add-data "%~dp0web;web" --add-data "%~dp0assets;assets" ^
-  --collect-all webview --distpath "%~dp0App" ^
+  --collect-all webview ^
+  --exclude-module tkinter --exclude-module setuptools --exclude-module pkg_resources --exclude-module distutils ^
+  --exclude-module unittest --exclude-module pydoc --exclude-module PIL._avif --exclude-module PIL._webp ^
+  --exclude-module PIL._imagingcms --exclude-module PIL._imagingtk --exclude-module PIL.ImageTk ^
+  --distpath "%~dp0App" ^
   --workpath "%TEMP%\KFCharacterTool_build" --specpath "%TEMP%\KFCharacterTool_build" ^
   kf_character_tool.py
 if errorlevel 1 goto fail
 echo.
 echo Done: App\KFCharacterTool\KFCharacterTool.exe
-echo Copy or zip the whole App\KFCharacterTool folder to use it on any PC.
+powershell -NoProfile -Command "Compress-Archive -Force -Path '%~dp0App\KFCharacterTool' -DestinationPath '%~dp0App\KFCharacterTool.zip'; $f=(Get-ChildItem '%~dp0App\KFCharacterTool' -Recurse -File | Measure-Object Length -Sum).Sum/1MB; $z=(Get-Item '%~dp0App\KFCharacterTool.zip').Length/1MB; 'Folder {0:N1} MB, zip {1:N1} MB' -f $f,$z"
+echo Share App\KFCharacterTool.zip, or copy the whole App\KFCharacterTool folder to any PC.
 explorer "%~dp0App\KFCharacterTool"
 pause
 exit /b
