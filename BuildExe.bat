@@ -9,7 +9,7 @@ if errorlevel 1 goto fail
 python -m PyInstaller --noconfirm --clean --windowed --onedir --name KFCharacterTool ^
   --icon "%~dp0icon.ico" --add-data "%~dp0web;web" --add-data "%~dp0assets;assets" ^
   --collect-all webview ^
-  --exclude-module tkinter --exclude-module setuptools --exclude-module pkg_resources --exclude-module distutils ^
+  --exclude-module tkinter --exclude-module setuptools --exclude-module pkg_resources ^
   --exclude-module unittest --exclude-module pydoc --exclude-module PIL._avif --exclude-module PIL._webp ^
   --exclude-module PIL._imagingcms --exclude-module PIL._imagingtk --exclude-module PIL.ImageTk --exclude-module numpy ^
   --distpath "%~dp0App" ^
