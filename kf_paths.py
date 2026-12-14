@@ -1,0 +1,109 @@
+"""
+kf_paths.py - where things are, for both the .py scripts and the packaged .exe.
+
+  BASE      read-only files shipped with the tool (web UI, bundled Template, animation)
+  APP_DIR   folder of the .exe / scripts (crash log goes here)
+  settings  %APPDATA%\\KFCharacterTool\\settings.json  (remembers the KF folder)
+"""
+import json
+import os
+import re
+import sys
+
+FROZEN = getattr(sys, "frozen", False)
+BASE = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+APP_DIR = os.path.dirname(sys.executable) if FROZEN else os.path.dirname(os.path.abspath(__file__))
+ASSETS = os.path.join(BASE, "assets")
+WEB = os.path.join(BASE, "web")
+SETTINGS = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "KFCharacterTool", "settings.json")
+
+
+def load_settings():
+    try:
+        with open(SETTINGS, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return {}
+
+
+def save_settings(d):
+    os.makedirs(os.path.dirname(SETTINGS), exist_ok=True)
+    with open(SETTINGS, "w", encoding="utf-8") as fh:
+        json.dump(d, fh, indent=2)
+
+
+def is_kf_dir(path):
+    """A Killing Floor install has System\\KillingFloor.exe (UCC.exe sits next to it)."""
+    if not path:
+        return False
+    sysdir = os.path.join(path, "System")
+    return os.path.isfile(os.path.join(sysdir, "KillingFloor.exe")) or os.path.isfile(os.path.join(sysdir, "UCC.exe"))
+
+
+PROJECTS = os.path.join(os.path.dirname(SETTINGS), "projects")
+
+
+def save_project(job):
+    os.makedirs(PROJECTS, exist_ok=True)
+    with open(os.path.join(PROJECTS, job["name"] + ".json"), "w", encoding="utf-8") as fh:
+        json.dump(job, fh, indent=2)
+
+
+def load_project(name):
+    try:
+        with open(os.path.join(PROJECTS, name + ".json"), encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
+def _steam_roots():
+    roots = []
+    try:
+        import winreg
+        for hive, key in ((winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam"),
+                          (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Valve\Steam"),
+                          (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Valve\Steam")):
+            for value in ("SteamPath", "InstallPath"):
+                try:
+                    with winreg.OpenKey(hive, key) as k:
+                        roots.append(winreg.QueryValueEx(k, value)[0])
+                except OSError:
+                    pass
+    except ImportError:
+        pass
+    roots += [r"C:\Program Files (x86)\Steam", r"C:\Program Files\Steam", r"D:\Program Files (x86)\Steam",
+              r"D:\Steam", r"E:\Steam", r"D:\SteamLibrary", r"E:\SteamLibrary"]
+    libs = []
+    for r in roots:
+        r = os.path.normpath(r)
+        libs.append(r)
+        vdf = os.path.join(r, "steamapps", "libraryfolders.vdf")
+        try:
+            text = open(vdf, encoding="utf-8", errors="replace").read()
+            libs += [p.replace("\\\\", "\\") for p in re.findall(r'"path"\s+"([^"]+)"', text)]
+        except OSError:
+            pass
+    seen, out = set(), []
+    for l in libs:
+        k = os.path.normcase(os.path.normpath(l))
+        if k not in seen:
+            seen.add(k)
+            out.append(l)
+    return out
+
+
+def find_kf_dir(default=None):
+    """Saved setting -> the scripts' default -> every Steam library."""
+    s = load_settings().get("kf_dir")
+    for cand in [s, default] + [os.path.join(l, "steamapps", "common", "KillingFloor") for l in _steam_roots()]:
+        if is_kf_dir(cand):
+            return os.path.normpath(cand)
+    return None
+
+
+def prefer(user_path, bundled_rel):
+    """The user's own file if it exists (e.g. their Template), otherwise the bundled copy."""
+    if user_path and os.path.exists(user_path):
+        return user_path
+    return os.path.join(ASSETS, bundled_rel)

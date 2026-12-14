@@ -1,0 +1,56 @@
+class CharacterVoicePack extends KFVoicePack;
+
+defaultproperties
+{
+	SupportSound(0)=Sound'KF_CharacterVoice.MEDIC'
+	SupportSound(1)=Sound'KF_CharacterVoice.Help'
+	SupportSound(2)=Sound'KF_CharacterVoice.Need_money'
+	SupportSound(3)=Sound'KF_CharacterVoice.Drop_Weapon'
+
+	AcknowledgmentSound(0)=Sound'KF_CharacterVoice.Yes'
+	AcknowledgmentSound(1)=Sound'KF_CharacterVoice.No'
+	AcknowledgmentSound(2)=Sound'KF_CharacterVoice.Thanks'
+	AcknowledgmentSound(3)=Sound'KF_CharacterVoice.sorry'
+
+	AlertSound(0)=Sound'KF_CharacterVoice.Look_Out'
+	AlertSound(1)=Sound'KF_CharacterVoice.Run'
+	AlertSound(2)=Sound'KF_CharacterVoice.Wait_for_me'
+	AlertSound(3)=Sound'KF_CharacterVoice.Weld_the_doors'
+	AlertSound(4)=Sound'KF_CharacterVoice.Hole_up'
+	AlertSound(5)=Sound'KF_CharacterVoice.Follow_me'
+
+	DirectionSound(0)=Sound'KF_CharacterVoice.Get_to_the_trader'
+	DirectionSound(1)=Sound'KF_CharacterVoice.Go_upstairs'
+	DirectionSound(2)=Sound'KF_CharacterVoice.Head_downstairs'
+	DirectionSound(3)=Sound'KF_CharacterVoice.Get_inside'
+	DirectionSound(4)=Sound'KF_CharacterVoice.Go_outside'
+
+	InsultSound(0)=Sound'KF_CharacterVoice.Insult_Specimens'
+	InsultSound(1)=Sound'KF_CharacterVoice.Insult_players'
+
+	AutomaticSound(0)=Sound'KF_CharacterVoice.Auto_Welding'
+	AutomaticSound(1)=Sound'KF_CharacterVoice.Auto_Unwelding'
+	AutomaticSound(2)=Sound'KF_CharacterVoice.Auto_Reloading'
+	AutomaticSound(3)=Sound'KF_CharacterVoice.Auto_Out_of_Ammo'
+	AutomaticSound(4)=Sound'KF_CharacterVoice.Auto_Drop_Cash'
+	AutomaticSound(5)=Sound'KF_CharacterVoice.Auto_Healing'
+	AutomaticSound(6)=Sound'KF_CharacterVoice.Auto_Dying'
+	AutomaticSound(7)=Sound'KF_CharacterVoice.BloatPuking'
+	AutomaticSound(8)=Sound'KF_CharacterVoice.PatriarchInvisible'
+	AutomaticSound(9)=Sound'KF_CharacterVoice.PatriarchChainGun'
+	AutomaticSound(10)=Sound'KF_CharacterVoice.PatriarchRockets'
+	AutomaticSound(11)=Sound'KF_CharacterVoice.GrabbedByClot'
+	AutomaticSound(12)=Sound'KF_CharacterVoice.SpottedFleshpound'
+	AutomaticSound(13)=Sound'KF_CharacterVoice.SpottedGorefast'
+	AutomaticSound(14)=Sound'KF_CharacterVoice.SpottedScrake'
+	AutomaticSound(15)=Sound'KF_CharacterVoice.SpottedSiren'
+	AutomaticSound(16)=Sound'KF_CharacterVoice.SirenAfterScream'
+	AutomaticSound(17)=Sound'KF_CharacterVoice.StalkerUncloaks'
+	AutomaticSound(18)=Sound'KF_CharacterVoice.SpottedCrawler'
+	AutomaticSound(19)=Sound'KF_CharacterVoice.KilledStalkerMelee'
+	AutomaticSound(20)=Sound'KF_CharacterVoice.EnemyBurnedToDeath'
+	AutomaticSound(21)=Sound'KF_CharacterVoice.SwitchToDBShotgun'
+	AutomaticSound(22)=Sound'KF_CharacterVoice.SwitchToDualHC'
+	AutomaticSound(23)=Sound'KF_CharacterVoice.SwitchToLAW'
+	AutomaticSound(24)=Sound'KF_CharacterVoice.SwitchToAxe'
+}

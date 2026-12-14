@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+App/
+temp/
+*.bak
+settings.json
+projects/

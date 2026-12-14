@@ -1,0 +1,402 @@
+"""
+kf_gamedata.py - everything the tool learns about installed characters comes from the
+Killing Floor folder only.
+
+Characters
+  Every System\\*.u that isn't one of Killing Floor's own packages is read, whatever its size:
+    * <Name>ModSP.u   PlayerRecordClass source: Mesh, BodySkin, FaceSkin, Portrait, TextName, Species
+    * <Name>Mod.u     species only - the character itself is a Player= line in some System\\*.upl
+  Species SleeveTexture defaults are read from the same small .u.
+
+Animations
+  Animations\\KF_Soldier_Trip.ukx  MeshAnimation 'Soldier_Animations_Trip' (decoded here,
+  converted to the .psk/.psa axis convention used by the 3D view).
+"""
+import os
+import re
+import struct
+
+from kf_utx import _Reader, _package_tables, package_imports
+from kf_defaults import _class_default_object, texture_dds_bytes, find_utx
+import kf_vfs
+
+SMALL_U = 20 * 1024                       # (no longer used to decide what is custom)
+# Killing Floor's own code packages: never a custom character. Everything else in System is
+# checked, however big it is (a pack of many characters easily passes 20 KB).
+import kf_charmod as _cm
+OFFICIAL_U = set(_cm.STOCK_PACKAGES)
+
+
+def custom_packages(kf_dir):
+    """{package name (lower case): path} of the .u files in System that are not Killing Floor's own."""
+    system = os.path.join(kf_dir or "", "System")
+    out = {}
+    if os.path.isdir(system):
+        for f in os.listdir(system):
+            stem, ext = os.path.splitext(f)
+            if ext.lower() == ".u" and stem.lower() not in OFFICIAL_U:
+                out[stem.lower()] = os.path.join(system, f)
+    return out
+
+
+# ----------------------------------------------------------------------------
+# characters
+# ----------------------------------------------------------------------------
+def _ref(text, pattern):
+    m = re.search(pattern, text)
+    return m.group(1) if m else None
+
+
+def _parse_record(src, own_pkg):
+    """Fields of a PlayerRecordClass FillPlayerRecord() source block.
+    Unqualified names are resolved the way UCC does: against the packages the class
+    #exec-loads (.ukx for the mesh, .utx for textures) or its own package (species)."""
+    ukx = re.findall(r'#exec\s+obj\s+load\s+file\s*=\s*"?([\w.]+?)\.ukx', src, re.I)
+    utx = re.findall(r'#exec\s+obj\s+load\s+file\s*=\s*"?([\w.]+?)\.utx', src, re.I)
+
+    def q(ref, pkgs):
+        if not ref:
+            return None
+        return ref if "." in ref or not pkgs else pkgs[0] + "." + ref
+
+    out = {}
+    out["mesh"] = q(_ref(src, r"MeshName\s*=\s*string\(\s*\w*Mesh'([\w.]+)'"), ukx)
+    out["body"] = q(_ref(src, r"BodySkinName\s*=\s*string\(\s*\w+'([\w.]+)'"), utx)
+    out["face"] = q(_ref(src, r"FaceSkinName\s*=\s*string\(\s*\w+'([\w.]+)'"), utx)
+    out["portrait"] = q(_ref(src, r"Portrait\s*=\s*\w+'([\w.]+)'"), utx)
+    out["species"] = q(_ref(src, r"Species\s*=\s*Class'([\w.]+)'"), [own_pkg])
+    m = re.search(r'TextName\s*=\s*"((?:[^"\\]|\\.)*)"', src)
+    bio = m.group(1).replace('\\"', '"') if m else ""
+    try:
+        bio = bio.encode("latin-1").decode("utf-8")      # UCC keeps the source bytes as written
+    except UnicodeError:
+        pass
+    out["bio"] = bio
+    return out
+
+
+def _parse_upl_line(line):
+    body = line[line.index("(") + 1:line.rindex(")")]
+    out = {}
+    for m in re.finditer(r'(\w+)=("([^"]*)"|[^,]*)', body):
+        out[m.group(1).lower()] = m.group(3) if m.group(3) is not None else m.group(2)
+    return out
+
+
+_LC_MEM = {}
+
+
+def _lc_signature(kf_dir):
+    """Name, size and date of every .u / .upl in System plus the .ukx names in Animations."""
+    sig = []
+    for sub, exts in (("System", (".u", ".upl")), ("Animations", (".ukx",))):
+        d = os.path.join(kf_dir, sub)
+        try:
+            names = sorted(os.listdir(d), key=str.lower)
+        except OSError:
+            continue
+        for fn in names:
+            if fn.lower().endswith(exts):
+                try:
+                    st = os.stat(os.path.join(d, fn))
+                except OSError:
+                    continue
+                sig.append((sub, fn.lower(), st.st_size, st.st_mtime_ns) if sub == "System" else (sub, fn.lower()))
+    return tuple(sig)
+
+
+def list_characters(kf_dir):
+    """Cached in memory only: the character list is asked for several times while the tool starts, and
+    building it means reading every custom .u. It is rebuilt as soon as a file in System / Animations changes."""
+    import copy
+    try:
+        key = (os.path.normcase(os.path.abspath(kf_dir)), _lc_signature(kf_dir))
+    except OSError:
+        return _list_characters_raw(kf_dir)
+    if key not in _LC_MEM:
+        _LC_MEM.clear()
+        _LC_MEM[key] = _list_characters_raw(kf_dir)
+    return copy.deepcopy(_LC_MEM[key])
+
+
+def _list_characters_raw(kf_dir):
+    system = os.path.join(kf_dir, "System")
+    if not os.path.isdir(system):
+        return []
+    small = custom_packages(kf_dir)          # every .u that isn't one of Killing Floor's own
+    chars = {}
+
+    def add(entry):
+        mesh = entry.get("mesh")
+        if not mesh or "." not in mesh:
+            return
+        key = (mesh + "|" + (entry.get("body") or "")).lower()   # one mesh can carry several skins
+        cur = chars.get(key, {})
+        for k, v in entry.items():
+            if v and not cur.get(k):
+                cur[k] = v
+        chars[key] = cur
+
+    # server-side records (PlayerRecordClass) in custom .u files
+    for pkg, path in small.items():
+        text = open(path, "rb").read().decode("latin-1")
+        for m in re.finditer(r"class\s+(\w+)\s+extends\s+PlayerRecordClass\s*;", text):
+            nxt = text.find("class ", m.end())
+            rec = _parse_record(text[m.start(): nxt if nxt > 0 else len(text)], os.path.splitext(os.path.basename(path))[0])
+            rec["record"] = m.group(1)
+            rec["source"] = os.path.basename(path)
+            add(rec)
+    # client-side: .upl lines whose species lives in a custom .u
+    for f in os.listdir(system):
+        if not f.lower().endswith(".upl"):
+            continue
+        try:
+            lines = open(os.path.join(system, f), encoding="latin-1").read().splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            s = line.strip()
+            if not s.lower().startswith("player=(") or ")" not in s:
+                continue
+            d = _parse_upl_line(s)
+            species = d.get("species", "")
+            if species.split(".")[0].lower() not in small:
+                continue
+            add({"mesh": d.get("mesh"), "body": d.get("bodyskin"), "face": d.get("faceskin"),
+                 "portrait": d.get("portrait"), "species": species, "bio": d.get("text", ""),
+                 "source": f})
+    # species nothing registers (no character record, no .upl line): still a character if its
+    # package uses a mesh package in Animations - take the mesh, textures and portrait from there
+    covered = {(c.get("species") or "").lower() for c in chars.values()}
+    from kf_ukxmesh import package_index
+    for pkg, path in small.items():
+        try:
+            names, imps, exps = package_index(path)
+        except Exception:  # noqa: BLE001
+            continue
+        pkg_name = os.path.splitext(os.path.basename(path))[0]
+        for cname, cls_name, size, off, outer in exps:
+            if cname != "Class" or not cls_name.lower().endswith("species"):
+                continue
+            sp = pkg_name + "." + cls_name
+            if sp.lower() in covered:
+                continue
+            for _, iout, iname in imps:
+                if iout != 0:
+                    continue
+                ukx = os.path.join(kf_dir, "Animations", iname + ".ukx")
+                if not os.path.isfile(ukx):
+                    continue
+                _, _, uexps = package_index(ukx)
+                mesh = next((e[1] for e in uexps if e[0] == "SkeletalMesh"), None)
+                if not mesh:
+                    continue
+                portrait = next((iname + "." + e[1] for e in uexps if e[0] == "Texture" and "portrait" in e[1].lower()), None)
+                label = re.sub(r"(_Mesh|_A)$", "", mesh, flags=re.I)
+                if not portrait:                     # a Textures\*Portrait*.utx named after it
+                    tex = os.path.join(kf_dir, "Textures")
+                    for f in (os.listdir(tex) if os.path.isdir(tex) else []):
+                        if f.lower().endswith(".utx") and "portrait" in f.lower() and label.lower() in f.lower():
+                            from kf_utx import list_textures
+                            t = list_textures(os.path.join(tex, f))
+                            if t:
+                                portrait = os.path.splitext(f)[0] + "." + (t[0] if isinstance(t[0], str) else t[0][0])
+                                break
+                add({"mesh": iname + "." + mesh, "species": sp, "portrait": portrait, "bio": "",
+                     "source": os.path.basename(path), "record": label, "unregistered": True})
+                covered.add(sp.lower())
+                break
+
+    out = []
+    for key, c in chars.items():
+        mesh_pkg, mesh_name = c["mesh"].split(".", 1)
+        c["mesh_pkg"] = mesh_pkg
+        sp_name = re.sub(r"Species$", "", (c.get("species") or "").split(".")[-1], flags=re.I)
+        c["label"] = c.get("record") or sp_name or mesh_name
+        # the name this tool would save it under (<Name>_A / <Name>_T)
+        c["name"] = mesh_pkg[:-2] if mesh_pkg.lower().endswith("_a") and mesh_pkg[:-2].lower() == mesh_name.lower() else mesh_name
+        if c.get("unregistered"):
+            c["name"] = c["label"]
+        sp = c.get("species")
+        if sp and "." in sp:
+            spkg, scls = sp.split(".", 1)
+            upath = small.get(spkg.lower())
+            if upath:
+                try:
+                    c["sleeves"] = _class_default_object(upath, scls, "SleeveTexture")
+                except Exception:  # noqa: BLE001
+                    pass
+        out.append(c)
+    out.sort(key=lambda c: c["label"].lower())
+    return out
+
+
+def export_class(kf_dir, full_ref):
+    """Class name ('Shader', 'Texture', ...) of 'Pkg.Group.Name' in its .utx, or None."""
+    utx = find_utx(kf_dir, full_ref.split(".")[0])
+    if not utx:
+        return None
+    b = open(utx, "rb").read()
+    names, exps = _package_tables(b)
+    name = full_ref.split(".")[-1].lower()
+    hit = next((e for e in exps if e[1].lower() == name and e[2]), None)
+    return hit[0] if hit else None
+
+
+def mesh_slot_materials(kf_dir, mesh_pkg):
+    """Materials the mesh package links to, as 'Pkg.Name' refs."""
+    ukx = os.path.join(kf_dir, "Animations", mesh_pkg + ".ukx")
+    if not os.path.isfile(ukx):
+        return []
+    imps = package_imports(ukx)
+    out = []
+    for cls, outer, name in imps:
+        if cls in ("Shader", "Texture", "Combiner", "FinalBlend") and outer < 0:
+            top = outer
+            while top < 0 and imps[-top - 1][1] < 0:
+                top = imps[-top - 1][1]
+            out.append((cls, imps[-top - 1][2] + "." + name))
+    return out
+
+
+# ----------------------------------------------------------------------------
+# animations from KF_Soldier_Trip.ukx
+# ----------------------------------------------------------------------------
+class MeshAnims:
+    """A MeshAnimation export of a .ukx, read without loading the whole package."""
+    def __init__(self, path, anim_name):
+        from kf_ukxmesh import package_index
+        self.path = path
+        names, imps, exps = package_index(path)
+        self.names = names
+        hit = next((e for e in exps if e[0] == "MeshAnimation" and e[1].lower() == anim_name.lower()), None)
+        if not hit:
+            raise ValueError("%s not found in %s" % (anim_name, os.path.basename(path)))
+        with open(path, "rb") as fh:
+            fh.seek(hit[3])
+            self.data = fh.read(hit[2])
+        self._index()
+
+    def _index(self):
+        b, N = self.data, self.names
+        r = _Reader(b, 0)
+        r.ci()                    # no tagged properties
+        r.i32()                   # internal version
+        self.bones = []
+        for _ in range(r.ci()):
+            self.bones.append(N[r.ci()]); r.i32(); r.i32()
+        self.moves = []
+        for _ in range(r.ci()):
+            start = r.p
+            r.p += 16             # RootSpeed3D, TrackTime
+            r.i32(); r.i32()      # StartBone, Flags
+            n = r.ci(); r.p += 4 * n
+            ntr = r.ci()
+            for _ in range(ntr + 1):          # tracks + root track
+                r.i32()
+                for size in (16, 12, 4):
+                    n = r.ci()
+                    r.p += size * n
+            self.moves.append(start)
+        self.seqs = {}
+        for i in range(r.ci()):
+            r.p += 4
+            name = N[r.ci()]
+            for _ in range(r.ci()):
+                r.ci()
+            r.i32(); frames = r.i32()
+            for _ in range(r.ci()):
+                r.p += 4; r.ci(); r.ci()
+            rate = struct.unpack_from("<f", b, r.p)[0]; r.p += 4
+            self.seqs[name.lower()] = (name, i, frames, rate)
+
+    def get(self, name):
+        """{'name','rate','frames','bones', 'tracks': [{q:[x,y,z,w,...], p:[...], t:[...]}]} in .psa convention."""
+        s = self.seqs.get(name.lower())
+        if not s:
+            return None
+        real, i, frames, rate = s
+        b = self.data
+        r = _Reader(b, self.moves[i])
+        r.p += 16
+        r.i32(); r.i32()
+        n = r.ci()
+        bone_idx = list(struct.unpack_from("<%di" % n, b, r.p)); r.p += 4 * n
+        tracks = []
+        for _ in range(r.ci()):
+            r.i32()
+            nq = r.ci(); q = struct.unpack_from("<%df" % (4 * nq), b, r.p); r.p += 16 * nq
+            npos = r.ci(); p = struct.unpack_from("<%df" % (3 * npos), b, r.p); r.p += 12 * npos
+            nt = r.ci(); t = struct.unpack_from("<%df" % nt, b, r.p); r.p += 4 * nt
+            qq = []
+            for k in range(nq):                     # .ukx -> .psa axes: (x,-y,z,-w)
+                qq += [q[4 * k], -q[4 * k + 1], q[4 * k + 2], -q[4 * k + 3]]
+            pp = []
+            for k in range(npos):
+                pp += [p[3 * k], -p[3 * k + 1], p[3 * k + 2]]
+            tracks.append({"q": qq, "p": pp, "t": list(t)})
+        bones = [self.bones[k] if 0 <= k < len(self.bones) else "" for k in bone_idx] if bone_idx else self.bones
+        return {"name": real, "rate": rate, "frames": frames, "bones": bones[:len(tracks)], "tracks": tracks}
+
+
+class SoldierAnims(MeshAnims):
+    def __init__(self, kf_dir):
+        super().__init__(os.path.join(kf_dir, "Animations", "KF_Soldier_Trip.ukx"), "Soldier_Animations_Trip")
+
+
+# ----------------------------------------------------------------------------
+# helpers for opening an installed character
+# ----------------------------------------------------------------------------
+def texture_status(kf_dir, ref):
+    """{'ref','dds','cls','problem'}: what the game would load for a material ref."""
+    out = {"ref": ref, "dds": None, "cls": None, "problem": None}
+    if not ref:
+        out["problem"] = "not set"
+        return out
+    pkg = ref.split(".")[0]
+    utx = find_utx(kf_dir, pkg)
+    if not utx:
+        out["problem"] = "Textures\\%s.utx is missing" % pkg
+        return out
+    out["cls"] = export_class(kf_dir, ref)
+    if not out["cls"]:
+        out["problem"] = "%s is not in %s.utx" % (ref.split(".")[-1], pkg)
+        return out
+    try:
+        out["dds"] = kf_vfs.game(ref) if kf_vfs.exists(kf_vfs.game(ref)) else None
+    except Exception as e:  # noqa: BLE001
+        out["problem"] = "can't read %s (%s)" % (ref, e)
+        return out
+    if not out["dds"]:
+        out["problem"] = "%s has no DXT1/3/5 texture to preview" % ref
+    return out
+
+
+def mesh_scale(kf_dir, mesh_ref):
+    """The SkeletalMesh Scale (X) stored in Animations\\<pkg>.ukx, or None."""
+    pkg, name = mesh_ref.split(".", 1)
+    ukx = os.path.join(kf_dir, "Animations", pkg + ".ukx")
+    if not os.path.isfile(ukx):
+        return None
+    try:
+        from kf_ukxmesh import read_mesh
+        sx = read_mesh(ukx, name.split(".")[-1])["scale"][0]
+    except Exception:  # noqa: BLE001
+        return None
+    return sx if 0.01 < sx < 100 else None
+
+
+def ukx_exists(kf_dir, mesh_ref):
+    return os.path.isfile(os.path.join(kf_dir, "Animations", mesh_ref.split(".")[0] + ".ukx"))
+
+
+def lewis_skins(kf_dir):
+    """[BodySkin, FaceSkin] of Corporal_Lewis.upl (Skins[0], Skins[1] in game)."""
+    body, face = "KF_Soldier_Trip_T.Uniforms.brit_soldier_I_cmb", "KFCharacters.GasMaskShader"
+    try:
+        upl = open(os.path.join(kf_dir, "System", "Corporal_Lewis.upl"), encoding="latin-1").read()
+        body = _ref(upl, r"BodySkin=([\w.]+)") or body
+        face = _ref(upl, r"FaceSkin=([\w.]+)") or face
+    except OSError:
+        pass
+    return [body, face]

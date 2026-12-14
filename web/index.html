@@ -1,0 +1,555 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>KF Character Tool</title>
+<link rel="icon" href="icon.png">
+<style>
+  @font-face { font-family: "KFVera"; src: url("fonts/DejaVuSans.ttf") format("truetype"); }
+  :root {
+    --bg: #000000; --panel: #151515; --head1: #3a3a3a; --head2: #1d1d1d;
+    --text: #e6e6e6; --dim: #a8a8a8; --row: #8b7f6d; --row-hi: #a39680; --row-sel: #f07a7a;
+    --red: #ff4b4b;
+    --cur: default;
+    --cur-hand: pointer;
+    font-family: "KFVera", "Bitstream Vera Sans", "DejaVu Sans", sans-serif; font-size: 15px;
+  }
+  * { box-sizing: border-box; cursor: inherit; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); overflow: hidden; user-select: none; cursor: var(--cur); }
+  button, .clickable, .perk, .tile, input[type=checkbox], label, input[type=range] { cursor: var(--cur-hand) !important; }
+  input[type=number], textarea, #charname { cursor: text !important; }
+  #root { display: grid; grid-template-rows: 46px 1fr 42px; height: 100%; }
+  #topbar { display: flex; align-items: center; gap: 4px; padding: 0 8px; background: linear-gradient(#2a2a2a, #161616); border-bottom: 1px solid #000; }
+  #info { position: absolute; left: 6px; top: 4px; right: 6px; pointer-events: none; z-index: 2; }
+  #charname { pointer-events: auto; background: transparent; border: 1px solid transparent; color: #fff; font: 22px "KFVera", sans-serif;
+              width: min(100%, 420px); outline: none; padding: 1px 3px; text-shadow: 0 1px 2px #000; }
+  #charname:hover, #charname:focus { border-color: #555; }
+  #charname::placeholder { color: #666; }
+  #charSels { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px; width: 100%; margin-bottom: 2px; }
+  #charSel, #charSub { pointer-events: auto; width: 100%; height: 30px; font-size: 16px; }
+
+  /* KF-style buttons: cream, turning gold under the mouse */
+  .kbtn { font: 19px "KFVera", sans-serif; padding: 5px 16px; color: #111; border: 1px solid #2b2418; border-radius: 4px;
+          background: linear-gradient(#f7f3e8, #ece5d2 55%, #d8cfb6);
+          box-shadow: inset 0 1px 0 #fff, inset 0 -2px 3px rgba(80,60,20,.25), 0 0 0 1px rgba(0,0,0,.6); }
+  .kbtn:hover, .kbtn.on { color: #fff; border-color: #2b2418;
+          background: linear-gradient(#a99050, #8c7638 55%, #75622c);
+          box-shadow: inset 0 1px 0 rgba(255,240,190,.35), inset 0 -2px 3px rgba(0,0,0,.35), 0 0 0 1px rgba(0,0,0,.6); }
+  .kbtn:active { filter: brightness(.92); }
+  .kbtn:disabled { filter: grayscale(.6) brightness(.55); }
+  .kbtn.small { font-size: 15px; padding: 3px 14px; }
+
+  #main { display: grid; grid-template-columns: 31% 34.5% 1fr; grid-template-rows: 1fr auto; gap: 8px; padding: 8px 6px 4px; min-height: 0; }
+  .panel { background: var(--panel); border: 2px solid #262626; box-shadow: inset 0 0 0 1px #000; display: flex; flex-direction: column; min-height: 0; }
+  .phead { background: linear-gradient(var(--head1), var(--head2)); border-bottom: 1px solid #000; padding: 2px 8px; font-size: 17px; color: #ddd;
+           display: flex; align-items: center; gap: 8px; }
+  .phead::before { content: "•"; color: #888; font-size: 12px; }
+  .phead::after { content: "•"; color: #888; font-size: 12px; margin-left: auto; }
+  .rightcol { display: grid; grid-template-rows: 260px minmax(0, 1fr); gap: 8px; min-height: 0; }
+  #setBody { position: absolute; inset: 0; padding: 0 16px; display: flex; align-items: center; }
+  #setBody .scalerow { flex: 1; }
+  #pset { grid-column: 1; grid-row: 2; height: 82px; }
+  .setbtns { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 16px; }
+  .setbtns .kbtn { font-size: 17px; padding: 4px 0; }
+  #effects .path { font-size: 13px; color: #9a9a9a; word-break: break-all; user-select: text; line-height: 18px; }
+  #effects .lbl2 { color: #a1a0a1; display: inline-block; min-width: 104px; }
+  .hidden { display: none !important; }
+  .pbody { flex: 1; min-height: 0; position: relative; }
+  #p3d { grid-column: 1; grid-row: 1; }
+  #viewport { position: absolute; inset: 0; }
+  #viewport canvas { display: block; }
+  #tris { margin-left: 4px; color: #fff; font-size: 15px; text-shadow: 0 1px 2px #000; }
+  #emptyMsg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
+  #emptyMsg span { color: #cfcfcf; font-size: 22px; border: 1px dashed #555; padding: 40px 50px; text-align: center; }
+  #emptyMsg span:hover { color: #fff; border-color: #a99050; }
+  #portrait { position: absolute; inset: 40px 14px 14px 14px; display: none; align-items: center; justify-content: center; }
+  #sleevesView { position: absolute; inset: 40px 17px 14px 16px; display: none; flex-direction: column; gap: 12px; }
+  #sleevesView { gap: 8px; justify-content: center; }
+  #sleevesView #fpBox { margin-top: 0; flex: none; width: 100%; aspect-ratio: 16 / 9; min-height: 0; }
+  #portrait { flex-direction: column; gap: 12px; }
+  #portrait canvas { max-width: 100%; max-height: calc(100% - 52px); order: 0; }
+  #pCrop { order: 1; flex: none; min-width: 140px; }
+  #portraitNone { font-size: 34px; color: #bbb; border: 1px dashed #555; padding: 60px 90px; }
+  #portraitNone:hover { color: #fff; border-color: #a99050; }
+  .btnrow { position: absolute; left: 10px; right: 10px; bottom: 10px; display: grid; grid-template-columns: 1fr; gap: 10px; }
+  .btnrow .kbtn { font-size: 20px; padding: 6px 0; }
+
+  #slotList { position: absolute; inset: 0; overflow-y: auto; overflow-x: hidden; padding: 6px 4px 6px 6px; display: flex; flex-direction: column; }
+  #slotList .grow { flex: 1; min-height: 8px; }
+  .perk { flex: none; display: grid; grid-template-columns: 86px minmax(0, 1fr); height: 86px; margin-bottom: 6px; min-width: 0; }
+  .perk .icon { background: linear-gradient(#2a2a2a, #111); border: 2px solid #3a0d0d; display: flex; align-items: center; justify-content: center;
+                font-size: 38px; color: var(--red); text-shadow: 0 0 6px #600; overflow: hidden; }
+  #slotList .perk.k-tex .icon { border-color: #2f7dd8; }
+  #slotList .perk.k-sh .icon { border-color: #d63a3a; }
+  #slotList .perk.k-cb .icon { border-color: #3aa84a; }
+  .perk .icon img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .perk .icon:hover { border-color: #ff6b6b; filter: brightness(1.25); }
+  .perk .body { background: linear-gradient(var(--row-hi), var(--row)); border: 2px solid #5f5545; margin: 6px 0; padding: 0 18px; min-width: 0; }
+  .perk .t { display: flex; justify-content: space-between; align-items: center; font-size: 21px; color: #111; line-height: 26px; height: 100%; }
+  .perk .t .lv.toggle:hover { color: #fff; text-decoration: underline; }
+  .perk .t .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .perk .t .nm.missing { color: #8a0000; }
+  .perk .t .lv { font-size: 17px; color: #222; padding-left: 10px; white-space: nowrap; }
+  .perk .bar { margin-top: 6px; height: 22px; background: #6a6a6a; border: 2px solid #222; box-shadow: inset 0 0 0 1px #888;
+               font-size: 13px; color: #eee; padding: 0 8px; line-height: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .perk.sel .icon { border-color: #ff6b6b; }
+  .perk.sel .body { background: linear-gradient(#ff8f8f, var(--row-sel)); border-color: #ff4d4d; }
+  .perk:hover:not(.sel) .body { filter: brightness(1.12); }
+  .sep { color: #777; font-size: 13px; margin: 10px 4px 6px; }
+
+  #effects { position: absolute; inset: 0; padding: 8px 14px; overflow-y: auto; overflow-x: hidden; font-size: 16px; line-height: 23px;
+             display: flex; flex-direction: column; }
+  #effects.chg { bottom: 44px; }
+  #effects .einfo { margin-top: auto; padding-top: 10px; }
+  #effects .ehint { grid-column: 1 / 3; font-size: 13px; color: #8a8a8a; line-height: 18px; }
+  .fpsel { display: flex; gap: 8px; }
+  .fpsel select.kcombo { flex: 1; min-width: 0; width: auto; }
+  .fpbgrow { display: flex; justify-content: flex-end; margin-top: 6px; }
+  .dgrid { display: grid; grid-template-columns: 146px minmax(0, 1fr); column-gap: 8px; row-gap: 4px; align-items: center; }
+  .dgrid .lbl2 { white-space: nowrap; font-size: 15px; color: #a1a0a1; }
+  .dgrid .lbl2 { min-width: 0 !important; }
+  .dsep { grid-column: 1 / 3; height: 1px; background: #333; margin: 5px 0 2px; }
+  .dgrid .nm2 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #effects .path { white-space: nowrap; overflow: hidden; word-break: normal; font-size: 13px; }
+  .prow { display: grid; grid-template-columns: 28px minmax(0, 1fr) 22px; gap: 8px; align-items: center; height: 28px; padding: 0 4px 0 0;
+          background: #1a1a1a; border: 1px solid #333; }
+  .prow:hover { border-color: #a99050; }
+  .prow .pth { width: 28px; height: 26px; background: #000; display: flex; align-items: center; justify-content: center; color: #555; font-size: 13px; }
+  .prow .pth img { width: 100%; height: 100%; object-fit: cover; }
+  .prow .pn { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 14px; color: #ddd; }
+  .prow .pn.none { color: #777; }
+  .prow .px { color: #888; text-align: center; font-size: 15px; }
+  .prow .px:hover { color: #ff6b6b; }
+  .chkcell { display: flex; justify-content: flex-end; padding-right: 2px; }
+  select.kcombo { appearance: none; -webkit-appearance: none; width: 100%; height: 27px; color: #fff; font: 15px "KFVera", sans-serif;
+                  background: #101010; border: 1px solid #050505; padding: 0 32px 0 6px; outline: none; }
+  select.kcombo option { background: #111; color: #fff; }
+  /* like the game: a flat near-black field, the arrow as a small grey button (LeftMark while open) */
+  body.kfart select.kcombo { background: var(--t-ComboBtn) right 1px center / 25px 25px no-repeat, #101010; }
+  body.kfart select.kcombo:hover { background: var(--t-ComboBtnHover) right 1px center / 25px 25px no-repeat, #101010; }
+  body.kfart select.kcombo.open { background: var(--t-ComboBtnOpen) right 1px center / 25px 25px no-repeat, #101010; }
+  #btnVoicepack { font-size: 19px; padding: 3px 54px; min-width: 290px; }
+  #btnVoiceDel { margin-left: auto; }
+  #voiceView { grid-column: 1 / 4; grid-row: 1 / 3; display: grid; grid-template-columns: 25% 1fr 34%; gap: 8px; min-height: 0; }
+  .vlist { position: absolute; inset: 0; overflow-y: auto; overflow-x: hidden; padding: 4px 6px; }
+  .vrow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; height: 26px; padding: 0 8px;
+          font-size: 15px; color: #ddd; border: 1px solid transparent; white-space: nowrap; }
+  .vrow:hover { background: #262626; }
+  .vrow .vn { overflow: hidden; text-overflow: ellipsis; }
+  .vrow .vc { color: #8a8a8a; font-size: 13px; }
+  .vrow.empty .vn { color: #ff4b4b; }                 /* a sound group with no voiceline */
+  .vline.unused .vn { color: #ff4b4b; }               /* a voiceline in no sound group */
+  .vrow.fresh .vn, .vline.fresh:not(.unused) .vn { color: #f0c43c; }   /* new / updated until the voicepack is saved */
+  .arow.fresh .an { color: #f0c43c; }
+  .vrow.sel { background: #5a1f1f; border-color: #ff6b6b; color: #fff; }
+  .vrow.bad .vn { color: #ff8a3c; }
+  .vrow .vp { color: #ff8a3c; font-size: 12px; }
+  .vsec { color: #777; font-size: 12px; padding: 8px 4px 2px; }
+  #vLines { top: 78px; bottom: 6px; }
+  #vGrp { width: 100%; height: 30px; font-size: 16px; }
+  #vTools { position: absolute; left: 6px; right: 6px; top: 6px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; align-items: center; }
+  #vBottom { position: absolute; left: 6px; right: 6px; top: 42px; height: 30px; display: grid; grid-template-columns: auto auto auto minmax(0, 1fr); gap: 8px; align-items: center; }
+  #vAdd { width: 30px; height: 30px; min-width: 0; font-size: 22px; padding: 0 !important; line-height: 1; display: flex; align-items: center; justify-content: center; }
+  .vvol { color: #8f8f8f; font-size: 15px; }
+  #vBand { position: fixed; border: 1px solid #ff6b6b; background: rgba(255, 90, 90, .15); pointer-events: none; z-index: 3; }
+  #vArrBtns { position: absolute; left: 6px; right: 6px; top: 6px; display: flex; gap: 8px; align-items: center; }
+  #vArray { top: 42px; }
+  .arow { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 6px; align-items: center; height: 28px; padding: 0 6px;
+          font-size: 15px; color: #ddd; border: 1px solid #2c2c2c; background: #181818; margin-bottom: 3px; }
+  .arow:hover { border-color: #a99050; }
+  .arow .ai { color: #8f8f8f; }
+  .arow .an { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .arow .an.none { color: #777; }
+  .arow .kbtn.ax { font-size: 12px; font-weight: bold; padding: 0; width: 22px; height: 20px; line-height: 1; display: flex; align-items: center; justify-content: center; }
+  body.kfart .arow .kbtn.ax { border-width: 3px; border-image-width: 3px; }
+  .arow.insb { box-shadow: inset 0 3px 0 #f0c43c; } .arow.insa { box-shadow: inset 0 -3px 0 #f0c43c; }
+  .arow.drop { border-color: #ff6b6b; background: #4a1a1a; }
+  .arow.sel { border-color: #ff6b6b; background: #5a1f1f; color: #fff; }
+  .aappend { height: 30px; border: 1px dashed #444; color: #666; font-size: 13px; display: flex; align-items: center; justify-content: center; }
+  .aappend.drop { border-color: #ff6b6b; color: #ff9a9a; background: #2a1414; }
+  .vhint { color: #777; font-size: 14px; padding: 10px; }
+  #vGhost { position: fixed; z-index: 120; pointer-events: none; background: #5a1f1f; border: 1px solid #ff6b6b; color: #fff; padding: 2px 8px; font-size: 14px; }
+  /* the open list like the game's: black, thin light border, the current item in red */
+  #kdrop { position: fixed; z-index: 120; background: #0c0c0c; border: 1px solid #d8d8d8; max-height: 60vh; overflow-y: auto; padding: 1px 0; }
+  #kdrop div { padding: 0 5px; line-height: 22px; font: 15px "KFVera", sans-serif; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #kdrop.fpw div { padding-left: 19px; position: relative; }
+  #kdrop.fpw div::before { content: ""; position: absolute; left: 4px; top: 50%; transform: translateY(-50%); width: 10px; height: 10px; background: var(--pki, none) center / contain no-repeat; }
+  #kdrop.fpw div.fav::before { content: "\2605"; color: #ffd54a; background: none; left: 4px; top: 50%; transform: translateY(-50%); width: auto; height: auto; line-height: 1; }
+  #kdrop div:hover { background: #2c2c2c; }
+  #kdrop div.cur { color: #e8342c; }
+  #kdrop div.dis { color: #777; } #kdrop div.dis:hover { background: none; }
+  #pmenu { position: fixed; z-index: 130; background: #111; border: 1px solid #bdbdbd; min-width: 220px; }
+  #pmenu div { padding: 5px 12px; font-size: 15px; color: #eee; white-space: nowrap; }
+  #pmenu div:hover { background: #5a1f1f; }
+  #pmenu.small { min-width: 110px; }
+  #pmenu2 { position: fixed; z-index: 131; background: #111; border: 1px solid #bdbdbd; min-width: 110px; max-height: 60vh; overflow-y: auto; }
+  #pmenu2 div { padding: 2px 10px; font-size: 13px; color: #eee; white-space: nowrap; }
+  #pmenu2 div:hover { background: #5a1f1f; }
+  #pmenu div.sub::after { content: "\25B6"; float: right; margin-left: 14px; font-size: 9px; line-height: 18px; }
+  #btnVoiceDel { display: none !important; }
+  #btnVoicepack { margin-left: auto; }
+  #pmenu.small div { padding: 2px 10px; font-size: 13px; }
+  .bigimg { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; margin-top: 8px; }
+  .bigimg img { max-width: 100%; max-height: 100%; object-fit: contain; }
+  #fpBox { flex: 1; min-height: 120px; margin-top: 8px; position: relative; }
+  #fpBox canvas { position: absolute; background: #000; outline: 1px solid #333; }
+  .kname { width: 100%; margin-top: 10px; background: #141414; color: #fff; border: 1px solid #555; font: 18px "KFVera", sans-serif; padding: 4px 8px; outline: none; }
+  #fpOverlay { position: fixed; inset: 0; z-index: 90; background: rgba(0,0,0,.72); }
+  #fpBigWrap { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; }
+  #fpBig { position: relative; width: min(80vw, calc((80vh - 40px) * 16 / 9)); aspect-ratio: 16 / 9; }
+  #fpBigWrap .fpsel { width: min(80vw, calc((80vh - 40px) * 16 / 9)); }
+  #fpBig canvas { position: absolute; outline: 1px solid #555; }
+  #compileView { grid-column: 1 / 4; grid-row: 1 / 3; display: grid; grid-template-rows: 1fr 1fr; gap: 8px; min-height: 0; }
+  #cVanP #cPick { right: 34%; }
+  #cInfoP { position: absolute; top: 0; bottom: 0; right: 0; width: 34%; border-left: 1px solid #2a2a2a; }
+  #cModP .cgrid { bottom: 40px; grid-template-columns: repeat(auto-fill, minmax(78px, 1fr)); }
+  #cModBtns { position: absolute; right: 10px; bottom: 6px; display: flex; gap: 8px; }
+  #cModBtns .kbtn { width: 180px; font-size: 16px; padding: 1px 0; white-space: nowrap; }
+  #cModBtns #cModFolder { width: auto; min-width: 220px; padding: 1px 18px; }
+  .cgrid .utile.add .ph { background: #050505; }
+  .cgrid .utile.add .plus { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #fff; font-size: 54px; font-weight: 200; }
+  .cgrid .utile.add:hover .plus { color: #f0c43c; }
+  #cPkgDlg { position: fixed; inset: 0; z-index: 90; background: rgba(0,0,0,.6); display: flex; align-items: center; justify-content: center; }
+  #cPkgDlg.hidden { display: none; }
+  #cPkgP { width: 620px; height: 400px; }
+  select.kcombo.warn, #kdrop div.warn { color: #f0c43c; }
+  #cForm .lbl2.miss { color: #f0c43c; }
+  .cgrid .utile .un.miss { color: #ff5a5a; }
+  .dual { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px; }
+  .dual select { width: 100%; min-width: 0; }
+  #cEdit, #cDelete { display: none !important; }
+  #cForm { position: absolute; inset: 0; padding: 10px 14px; display: grid; grid-template-rows: auto 1fr auto; gap: 8px; }
+  #cForm .dgrid { row-gap: 8px; grid-template-columns: 120px minmax(0, 1fr); }
+  .kname.cname { margin-top: 0; font-size: 16px; padding: 3px 8px; }
+  #cBioBox { position: relative; min-height: 50px; }
+  #cBioBox .cbl { font-size: 15px; color: #a1a0a1; } #cBioBox .k { color: #888; font-size: 13px; }
+  #cBioBox #bio { position: absolute; left: 0; right: 0; top: 24px; bottom: 0; width: auto; height: auto; border: 1px solid #555; background: #0b0b0b; padding: 6px 8px; box-sizing: border-box; font-size: 14px; }
+  #cPkgBtns { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  #cPkgBtns .kbtn { font-size: 16px; padding: 2px 0; }
+  #cInfo { position: absolute; inset: 0; padding: 12px 14px 10px; display: flex; flex-direction: column; gap: 8px; }
+  #cPorts { flex: 1; min-height: 0; }
+  #cPorts .cport { height: 100%; max-height: 100%; max-width: 100%; }
+  #cAssign { margin-top: auto !important; }
+  .cport.ghosted img { opacity: .45; }
+
+  #cInfoP.drop { outline: 2px solid #f0c43c; outline-offset: -2px; }
+  #cPorts { display: grid; grid-template-columns: minmax(0, 1fr) 30px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); align-items: center; gap: 6px; }
+  .cport { position: relative; aspect-ratio: 1 / 1.265; justify-self: center; align-self: center; background: #050505; outline: 1px solid #444; overflow: hidden; }
+  .cport img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill; }
+  .cport .cpl { position: absolute; left: 0; right: 0; bottom: 0; text-align: center; font-size: 12px; color: #bbb; background: rgba(0,0,0,.6); z-index: 1; }
+  .carrow { color: #f0c43c; font-size: 22px; text-align: center; }
+  #cBtnRow { display: flex; gap: 14px; justify-content: center; margin-top: auto; }
+  #cAssign, #cExportClient { display: block; margin: 0; font-size: 16px; padding: 2px 0; }
+  #cAssign { width: 30%; } #cExportClient { width: 62%; }
+  .cgrid .utile .un.pend, .cgrid .utile .un.mod.pend { color: #f0c43c; }
+  #kdBtns:has(.kbtn:nth-child(3)) .kbtn { width: 300px; }
+  .cport .none { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; color: #777; font-size: 13px; padding: 8px; }
+  .cport.pending { outline: 2px solid #f0c43c; }
+  #cGhost { position: fixed; z-index: 130; width: 70px; pointer-events: none; opacity: .85; outline: 2px solid #f0c43c; }
+  #cGhost img { display: block; width: 100%; }
+  #cInfoText .dgrid { grid-template-columns: 90px minmax(0, 1fr); row-gap: 4px; align-items: start; }
+  #cInfo .v { overflow-wrap: anywhere; color: #eee; } #cInfo .v.mod { color: #f0c43c; } #cInfo .hint { color: #888; }
+  .cgrid { position: absolute; inset: 0; overflow-y: auto; padding: 8px 10px; display: grid;
+           grid-template-columns: repeat(auto-fill, minmax(86px, 1fr)); gap: 7px; align-content: start; }
+  .cgrid .utile { position: relative; background: #050505; outline: 2px solid transparent; cursor: var(--cur-hand); }
+  .cgrid .utile .ph { width: 100%; padding-bottom: 126.5%; position: relative; }
+  .cgrid .utile .ph img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill; filter: brightness(.49); }
+  .cgrid .utile:hover .ph img { filter: brightness(.75); }
+  .cgrid .utile.sel { outline-color: #fff; } .cgrid .utile.sel .ph img { filter: none; }
+  .cgrid .utile .un { font-size: 11px; color: #ccc; padding: 2px 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: center; }
+  .cgrid .utile .un.mod { color: #5fd35f; }
+  #compileView .spOnly.hidden2 { display: none; }
+  #tip { position: fixed; z-index: 100; background: #000; color: #fff; border: 1px solid #bdbdbd; padding: 2px 6px; font: 18px "KFVera", sans-serif;
+         pointer-events: none; white-space: pre; }
+  #infoTip { position: fixed; z-index: 100; background: #000; color: #fff; border: 1px solid #bdbdbd; padding: 2px 8px; font: 18px "KFVera", sans-serif;
+         pointer-events: none; white-space: pre-wrap; word-break: break-all; max-width: 640px; }
+  #detailPop { position: fixed; inset: 0; z-index: 9; pointer-events: none; }
+  #detailPop.hidden { display: none; }
+  #detailPanel { position: absolute; left: calc(50% - 270px); top: 80px; width: 540px; max-width: 94vw; max-height: 94vh; pointer-events: auto; box-shadow: 0 8px 28px rgba(0,0,0,.7); }
+  #detailPanel .phead { cursor: move; }
+  #detailPanel .pbody { flex: none; position: static; }
+  #detailPanel #effects { position: relative; inset: auto; overflow: visible; padding-bottom: 12px; }
+  #detailPanel .phead { position: relative; }
+  #detailClose { position: absolute; right: 26px; top: 0; }
+  #detailClose:hover { color: #ff6b6b; }
+  #texViewer { position: absolute; inset: 0; display: flex; flex-direction: column; font-size: 15px; }
+  .tvtree { height: 102px; box-sizing: border-box; flex: none; overflow-y: auto; overflow-x: hidden; border-bottom: 1px solid #000; background: #101010; padding: 3px 0; }
+  .tn { height: 24px; line-height: 24px; padding: 0 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #ccc; cursor: var(--cur-hand); }
+  .tn.grp { padding-left: 30px; }
+  .tn .tvedit { background: #111; color: #fff; border: 1px solid #9a9a9a; font: inherit; height: 20px; line-height: 18px; margin: 1px 0; padding: 0 4px; width: calc(100% - 8px); outline: none; box-sizing: border-box; }
+  #fpBox.drop canvas { outline: 2px solid #f0c43c; }
+  .tn.grp.empty, .tfold.empty .tnm { color: #ff4b4b; }
+  .tn .tri { display: inline-block; width: 16px; font-size: 10px; color: #aaa; cursor: var(--cur-hand); }
+  .tn .tri:hover { color: #fff; }
+  .tn:hover { background: #232323; }
+  .tn.sel { background: #3a2a14; color: #fff; }
+  .tn.drop, .tfold.drop { outline: 2px solid #f0c43c; background: #3a3014; }
+  #tvSplit { flex: none; height: 9px; margin: -5px 0 -4px; position: relative; z-index: 4; cursor: ns-resize; }
+  #tvSplit:hover { background: linear-gradient(transparent 3px, #8a6a2a 3px, #8a6a2a 5px, transparent 5px); }
+  .tvgrid { flex: 1; min-width: 0; overflow: auto; position: relative; padding: 8px; display: flex; flex-wrap: wrap; align-content: flex-start; gap: 8px; user-select: none; }
+  .ttile, .tfold { width: 92px; cursor: var(--cur-hand); }
+  .timg { width: 92px; height: 92px; background: #000; border: 2px solid #2b2b2b; display: flex; align-items: center; justify-content: center; }
+  .timg img { width: 100%; height: 100%; object-fit: contain; }
+  .ttile.k-tex .timg { border-color: #2f7dd8; }
+  .ttile.k-sh .timg { border-color: #d63a3a; }
+  .ttile.k-cb .timg { border-color: #3aa84a; }
+  .ttile:hover .timg { filter: brightness(1.2); }
+  .ttile.sel .timg { box-shadow: 0 0 0 2px #fff; }
+  .ttile.sel .tnm { background: #1c4f86; color: #fff; }
+  .dgrid .lbl2.chg { color: #ffd54a; }
+  .dgrid .lbl2.chg { color: #ffd54a; }
+  .dgrid .lbl2.chg { color: #ffd54a; }
+  .ttile.mod .tnm { color: #ffd54a; }
+  .ttile.unused .tnm { color: #ff4b4b; }
+  .tnm { margin-top: 2px; font-size: 13px; line-height: 16px; text-align: center; color: #ddd; word-break: break-all; max-height: 34px; overflow: hidden; padding: 0 2px; }
+  .tfold .fic { width: 92px; height: 92px; background: #1a1a1a; border: 2px solid #2b2b2b; position: relative; }
+  .tfold .fic::after { content: ""; position: absolute; left: 14px; right: 14px; top: 28px; bottom: 24px; background: #c9a24a; border-radius: 3px; }
+  .tfold:hover .fic { border-color: #a99050; }
+  .tvempty { color: #777; padding: 10px; }
+  #tvBand { position: absolute; border: 1px solid #4da3ff; background: rgba(77,163,255,.18); pointer-events: none; z-index: 3; }
+  #tvBand.hidden { display: none; }
+  /* in-game slider: rail, filled part and grip from InterfaceArt_tex */
+  input.kslider { -webkit-appearance: none; appearance: none; height: 24px; background: transparent; --pct: 50%; }
+  input.kslider::-webkit-slider-runnable-track { height: 12px; border: 1px solid #555; background: linear-gradient(#9a9a9a, #5a5a5a) left / var(--pct) 100% no-repeat, #141414; }
+  input.kslider::-webkit-slider-thumb { -webkit-appearance: none; width: 44px; height: 22px; margin-top: -6px; border-radius: 11px; background: #8a8a8a; }
+  body.kfart input.kslider::-webkit-slider-runnable-track { border: none;
+       background: var(--t-SliderFillBlurry) left center / var(--pct) 100% no-repeat, var(--t-SliderBarDisabled) center / 100% 100%; }
+  body.kfart input.kslider::-webkit-slider-thumb { border-radius: 0; background: var(--t-SliderGripBlurry) center / 100% 100% no-repeat; }
+  #effects .muted { color: #8a8a8a; }
+  #effects .kv { color: #bbb; }
+  #effects .row { display: flex; gap: 10px; align-items: center; margin-top: 10px; }
+  #effects label { display: flex; align-items: center; gap: 8px; }
+  #effects input[type=checkbox] { width: 18px; height: 18px; accent-color: #c43c3c; }
+  #reqBody { position: absolute; inset: 0; padding: 10px 14px; overflow: auto; }
+  .reqbox { border: 2px solid #3a3a3a; background: #1a1a1a; padding: 8px 12px; }
+  .reqbox .t { font-size: 18px; }
+  .reqbar { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
+  .reqbar .track { flex: 1; height: 20px; background: #2c2c2c; border: 2px solid #555; }
+  .reqbar .fill { height: 100%; background: linear-gradient(#9a9a9a, #6a6a6a); }
+  .reqbar .num { font-size: 20px; min-width: 60px; text-align: right; }
+  .reqlist { margin-top: 6px; font-size: 13px; line-height: 19px; }
+  .reqlist .bad { color: var(--red); } .reqlist .warn { color: #f0b23c; } .reqlist .good { color: #9ad69a; }
+  .scalerow { display: grid; grid-template-columns: 90px 1fr 76px; gap: 10px; align-items: center; font-size: 16px; }
+  #scale.chg { color: #ffd54a; }
+  .scalerow input[type=number] { background: #1c1c1c; color: #fff; border: 1px solid #444; font: inherit; padding: 2px 4px; width: 100%; }
+  #transl { color: #aaa; font-size: 13px; margin-top: 4px; }
+  #pslots, #pright { grid-row: 1 / 3; }
+  #bio { position: absolute; left: 0; right: 0; top: 30px; bottom: 0; width: 100%; height: 100%; background: transparent; color: var(--text); border: none; resize: none;
+         padding: 12px 40px; font: 19px/25px "KFVera", sans-serif; outline: none; }
+  #bio::placeholder { color: #666; }
+  #logView { grid-column: 1 / 4; grid-row: 1 / 3; }
+  #log { position: absolute; inset: 0; overflow: auto; padding: 10px 14px; font: 13px/18px Consolas, monospace; white-space: pre-wrap; user-select: text; }
+  #log .err { color: var(--red); } #log .warn { color: #f0b23c; } #log .done { color: #9ad69a; }
+  .cpk { display: inline-grid; grid-template-columns: auto auto auto; column-gap: 10px; row-gap: 4px; text-align: left; margin-bottom: 10px; }
+  #footer .kbtn { height: 32px; font-size: 17px; padding-top: 0; padding-bottom: 0; min-width: 260px; }
+  #footer { display: flex; align-items: center; gap: 12px; padding: 0 8px; background: linear-gradient(#262626, #141414); border-top: 1px solid #000; }
+  #kfPath { margin-left: auto; font-size: 15px; color: #ccc; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: rtl; min-width: 0; }
+  #btnKfDir { font-size: 19px; padding: 3px 30px; min-width: 290px; flex: none; }
+  #btnCreate { font-size: 19px; padding: 3px 54px; min-width: 290px; }
+  #btnDelOne, #btnDelChar { display: none !important; }
+  #btnCreate { margin-left: auto; }
+  #btnDelOne { margin-left: auto; }
+  #btnDelOne:not(.hidden) + #btnDelChar { margin-left: 0; }
+  #btnDelChar { margin-left: auto; }
+  #charDirty { font-size: 15px; white-space: nowrap; }
+  #charDirty.dirty { color: #f0c43c; }
+  #charDirty.clean { color: #9ad69a; }
+
+  /* KF message band ("Are you sure you want to Exit?") */
+  .shade { position: fixed; inset: 0; background: rgba(0,0,0,.62); display: none; z-index: 10; }
+  #kfDialog .band { position: absolute; left: 0; right: 0; top: 50%; transform: translateY(-50%); background: rgba(22,22,22,.94);
+                    border-top: 1px solid #8a8a8a; border-bottom: 1px solid #8a8a8a; padding: 30px 12% 34px; text-align: center; }
+  #kdTitle { font-size: 32px; color: #fff; }
+  #kdBody { font-size: 22px; color: #eee; margin-top: 14px; line-height: 32px; }
+  #kdBody .e { color: var(--red); } #kdBody .w { color: #f0b23c; } #kdBody .small { font-size: 16px; color: #aaa; line-height: 22px; }
+  #kdBtns { display: flex; justify-content: center; gap: 70px; margin-top: 34px; }
+  #kdBody #kdName { width: 340px; display: block; margin: 10px auto 0; font-size: 16px; padding: 3px 8px; }
+  #kdBtns .kbtn { width: 300px; font-size: 20px; padding: 7px 0; }
+  #kdBtns.single { justify-content: center; }
+
+  /* Select Character window */
+  #charMenu .win { position: absolute; left: 12.6%; right: 13.6%; top: 15%; bottom: 15%; background: #1c1c1c;
+                   border: 1px solid #6a6a6a; display: flex; flex-direction: column; }
+  #charMenu .wtitle { position: relative; background: linear-gradient(#3a3a3a, #232323); text-align: center; font-size: 13px; padding: 3px; color: #eee; }
+  #cmClose { position: absolute; right: 8px; top: 1px; width: 18px; height: 18px; border-radius: 9px; background: #ddd; color: #111;
+             font-size: 13px; line-height: 18px; text-align: center; }
+  #cmClose:hover { background: #a99050; color: #fff; }
+  #charMenu .inner { flex: 1; margin: 34px 56px 0; border: 1px solid #555; background: #101010; display: grid;
+                     grid-template-columns: 1fr 0.78fr; grid-template-rows: 46px 1fr; min-height: 0; }
+  #cmName { grid-column: 1 / 3; text-align: center; font-size: 22px; padding-top: 10px; }
+  #cmGrid { overflow-y: auto; overflow-x: hidden; padding: 14px 6px 14px 24px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+            gap: 3px; align-content: start; min-height: 0; }
+  .tile { height: 0; padding-bottom: 126.5%; }            /* 128 x 162 tiles; scales with the column width */
+  .tile > img, .tile > span, .tile > .noimg { position: absolute; inset: 0; }
+  #cmGrid::-webkit-scrollbar { width: 32px; } #cmGrid::-webkit-scrollbar-track { background: #1b1b1b; border-left: 1px solid #333; }
+  #cmGrid::-webkit-scrollbar-thumb { background: linear-gradient(90deg, #777, #555); border: 2px solid #1b1b1b; }
+  .tile { position: relative; background: #050505; overflow: hidden; outline: 2px solid transparent; }
+  .tile img { width: 100%; height: 100%; object-fit: fill; display: block; filter: brightness(.68); }
+  .tile:hover img { filter: brightness(.85); }
+  .tile.sel img { filter: none; }
+  .tile.sel { outline-color: #fff; }
+  .tile .lbl { position: absolute; left: 0; right: 0; bottom: 0; font-size: 11px; padding: 2px 4px; background: rgba(0,0,0,.6);
+               white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #ddd; }
+  .tile.new { background: #151515; }
+  .tile.new span { display: flex; align-items: center; justify-content: center; font-size: 92px; color: #f2f2f2; line-height: 1; }
+  .tile.new.sel { background: #2a2a2a; }
+  .tile .noimg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #777; font-size: 13px; }
+  #cmPreview { display: flex; align-items: center; justify-content: center; padding: 10px 20px 20px; min-height: 0; }
+  #cmPreview img { width: 100%; height: 100%; object-fit: fill; max-width: 300px; }
+  #cmPreview .big { font-size: 150px; color: #f2f2f2; }
+  #cmPreview .hint { color: #999; font-size: 18px; text-align: center; }
+  #charMenu .wbtns { display: flex; justify-content: flex-end; gap: 4px; padding: 40px 56px 22px; }
+  #charMenu .wbtns .kbtn { width: 305px; font-size: 21px; padding: 6px 0; }
+
+  /* ---- Killing Floor's own menu art (KF_InterfaceArt_tex.Menu.*), read from the game at startup ---- */
+  body.kfart .kbtn { background: none; box-shadow: none; border-radius: 0; border-style: solid; border-width: 6px;
+                     border-image: var(--t-Button) 8 fill / 6px stretch; padding-top: 0; padding-bottom: 0; }
+  body.kfart .kbtn { padding: 0 12px; }
+  body.kfart .btnrow .kbtn, body.kfart #kdBtns .kbtn, body.kfart #charMenu .wbtns .kbtn { padding: 1px 0; }
+  body.kfart .kbtn:hover, body.kfart .kbtn.on { border-image: var(--t-button_Highlight) 8 fill / 6px stretch; }
+  body.kfart .kbtn:active { border-image: var(--t-button_pressed) 8 fill / 6px stretch; filter: none; }
+  body.kfart .kbtn:disabled { border-image: var(--t-button_Disabled) 8 fill / 6px stretch; filter: none; color: #777; }
+  /* the frame from the game's texture, the inside flat like the game's panels (no stretched shading) */
+  /* the game's frame; the panel body covers the frame's inner shading with a flat fill */
+  body.kfart .panel { background: #151515; background-clip: padding-box; box-shadow: none; border-style: solid; border-width: 26px 6px 6px 6px;
+                      border-image: var(--t-Med_border) 30 32 8 32 / 26px 28px 6px 28px stretch; }
+  body.kfart .pbody { background: #151515; }
+  body.kfart .phead { position: absolute; background: none; border: none; margin-top: -26px; height: 26px; padding: 2px 34px;
+                      font-size: 16px; color: #acabac; }
+  body.kfart .phead::before, body.kfart .phead::after { content: none; }
+  body.kfart .panel { position: relative; }
+  body.kfart .reqbox { background: none; border-style: solid; border-width: 5px; border-image: var(--t-Thin_border) 8 fill / 5px stretch; }
+  body.kfart .perk .icon { background: none; border-style: solid; border-width: 6px; border-image: var(--t-Item_box_box) 8 fill / 6px stretch; }
+  body.kfart .perk.sel .icon, body.kfart .perk .icon:hover { border-image: var(--t-Item_box_box_Highlighted) 8 fill / 6px stretch; }
+  body.kfart .perk .icon:hover { filter: brightness(1.25); }
+  body.kfart .perk .body { background: none; border-style: solid; border-width: 6px; border-image: var(--t-Item_box_bar) 8 fill / 6px stretch; }
+  body.kfart .perk.sel .body { border-image: var(--t-Item_box_bar_Highlighted) 8 fill / 6px stretch; }
+  body.kfart .perk:hover:not(.sel) .body { filter: brightness(1.12); }
+  body.kfart #charMenu .win { background: none; border-style: solid; border-width: 26px 6px 6px 6px;
+                              border-image: var(--t-Med_border) 30 32 8 32 fill / 26px 28px 6px 28px stretch; }
+  body.kfart #charMenu .wtitle { position: absolute; left: 0; right: 0; top: -24px; background: none; }
+  body.kfart #charMenu .inner { border: none; border-style: solid; border-width: 5px; border-image: var(--t-Thin_border) 8 fill / 5px stretch; background: none; }
+  body.kfart input[type=checkbox] { appearance: none; -webkit-appearance: none; width: 26px; height: 26px; margin: 0;
+       border-style: solid; border-width: 3px; border-image: var(--t-Item_box_box) 8 / 4px stretch; background: #161616; }
+  body.kfart input[type=checkbox]:hover { background: var(--t-checkbox_dark) center / 125% 125% no-repeat, #161616; }
+  body.kfart input[type=checkbox]:checked { background: var(--t-checkbox_highlight) center / 125% 125% no-repeat, #161616; }
+  body.kfart ::-webkit-scrollbar { width: 16px; }
+  body.kfart ::-webkit-scrollbar-track { background: #121212; }
+  body.kfart ::-webkit-scrollbar-thumb { background: var(--t-scrollbar) center / 100% 100% no-repeat; border: none; }
+  body.kfart #cmGrid::-webkit-scrollbar { width: 32px; }
+  body.kfart #cmGrid::-webkit-scrollbar-thumb { background: var(--t-scrollbar) center / 100% 100% no-repeat; border: none; }
+  /* Detail panel texture dropdowns */
+  .psel { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .psel .pth { width: 28px; height: 26px; flex: none; background: #000; display: flex; align-items: center; justify-content: center; color: #555; font-size: 13px; }
+  .psel .pth img { width: 100%; height: 100%; object-fit: cover; }
+  .psel select.kcombo { flex: 1; min-width: 0; width: auto; }
+  #kdrop div.unused { color: #ff4b4b; }
+  #kdrop div.droptgt { background: #3a3a3a; outline: 1px solid #e8342c; outline-offset: -1px; }
+  #vGhost.img { background: none; border: 0; padding: 0; opacity: .55; }
+  #vGhost.img img { width: 72px; height: 72px; object-fit: cover; display: block; }
+  #effects .psel.drop { outline: 2px solid #e8342c; outline-offset: -2px; }
+  #slotList .perk.drop { outline: 2px solid #e8342c; outline-offset: -2px; }
+  #pkGhost { position: fixed; z-index: 125; pointer-events: none; background: #1c1c1c; border: 1px solid #e8342c; color: #fff; padding: 2px 8px; font-size: 14px; }
+  .scalerow > span.chg { color: #ffd54a; }
+  #kdrop div.kbd { background: #2c2c2c; }
+  #kdrop.tex div.cur { color: #fff; background: #3a3a3a; }
+  /* portrait crop window */
+  #cropStage { position: relative; margin: 12px auto 4px; overflow: hidden; user-select: none; touch-action: none; background: #000; }
+  #cropStage img { display: block; width: 100%; height: 100%; pointer-events: none; }
+  #cropBox { position: absolute; box-sizing: border-box; border: 2px solid #fff; box-shadow: 0 0 0 9999px rgba(0,0,0,.45); pointer-events: none; }
+  #cropBox .h { position: absolute; width: 10px; height: 10px; background: #fff; border: 1px solid #000; box-sizing: border-box; }
+  #cropBox .nw { left: 0; top: 0; } #cropBox .ne { right: 0; top: 0; } #cropBox .sw { left: 0; bottom: 0; } #cropBox .se { right: 0; bottom: 0; }
+  #cropBox .n { left: 50%; top: 0; margin-left: -5px; } #cropBox .s { left: 50%; bottom: 0; margin-left: -5px; }
+  #cropBox .w { left: 0; top: 50%; margin-top: -5px; } #cropBox .e { right: 0; top: 50%; margin-top: -5px; }
+</style>
+</head>
+<body>
+<div id="root">
+  <div id="topbar">
+    <button class="kbtn on" id="tabChar">Model</button>
+    <button class="kbtn" id="tabVoice">Voice</button>
+    <button class="kbtn" id="tabCompile">Character</button>
+    <button class="kbtn" id="tabLog" style="margin-left:auto">Log</button>
+  </div>
+  <div id="main">
+    <div class="panel" id="p3d">
+      <div class="phead">3D View</div>
+      <div class="pbody">
+        <div id="viewport"></div>
+        <div id="info" class="hidden"><div id="charSels"><select class="kcombo" id="charSel"></select><select class="kcombo hidden" id="charSub"></select></div><input id="charname" type="hidden"><div id="tris"></div></div>
+        <div id="emptyMsg"><span class="clickable" id="emptyText">Import .psk here</span></div>
+        <div id="portrait"><div id="portraitNone" class="clickable">None</div><button class="kbtn small" id="pCrop">Crop</button></div>
+        <div id="sleevesView"><div id="fpBox"></div><div class="fpsel" id="fpSel"><select class="kcombo" id="fpWep"></select><select class="kcombo" id="fpAn"></select></div><div class="scalerow" id="fpBrow"><span>Brightness</span><input id="fpBright" class="kslider" type="range" min="0" max="100" step="1" value="20"><input id="fpBrightNum" type="number" min="0" max="100" step="1" value="20"></div></div>
+      </div>
+    </div>
+    <div class="panel" id="pslots">
+      <div class="phead">Material Slots</div>
+      <div class="pbody"><div id="slotList"></div></div>
+    </div>
+    <div class="panel" id="pset"><div class="phead">Settings</div><div class="pbody"><div id="setBody">
+      <div class="scalerow"><span>Scale</span><input id="scaleRange" class="kslider" type="range" min="0.7" max="1.3" step="0.01" value="1">
+        <input id="scale" type="number" step="0.01" value="1"></div>
+    </div></div></div>
+    <div id="pright" class="rightcol">
+      <div class="panel"><div class="phead">Detail</div><div class="pbody"><div id="effects"></div></div></div>
+      <div class="panel"><div class="phead">Texture Viewer</div><div class="pbody"><div id="texViewer"></div></div></div>
+    </div>
+    <div id="voiceView" class="hidden">
+      <div class="panel" id="vGroupsP"><div class="phead">Sound Groups</div><div class="pbody"><div id="vGroups" class="vlist"></div></div></div>
+      <div class="panel" id="vLinesP"><div class="phead">Voicelines</div><div class="pbody">
+        <div id="vTools"><select class="kcombo" id="vUax"></select><select class="kcombo" id="vGrp"></select></div>
+        <div id="vBottom"><button class="kbtn small" id="vImport" data-tip="Import .wav files">Import</button><button class="kbtn small" id="vAuto" data-tip="Fill every sound group with the voicelines named after it (e.g. Auto_Drop_Cash_1, Follow_me02 ...)">Auto Assign</button><span class="vvol">Volume</span><input id="vVolume" class="kslider" type="range" min="0" max="1" step="0.01" value="0.2"></div>
+        <div id="vLines" class="vlist"></div>
+      </div></div>
+      <div class="panel" id="vArrayP"><div class="phead" id="vArrayHead">Sounds</div><div class="pbody">
+        <div id="vArrBtns"><button class="kbtn small" id="vAdd" data-tip="Add an empty entry">+</button><button class="kbtn small" id="vEmpty">Clear All</button></div>
+        <div id="vArray" class="vlist"></div>
+      </div></div>
+    </div>
+    <div id="compileView" class="hidden">
+      <div class="panel" id="cModP"><div class="phead">Mod</div><div class="pbody"><div id="cMods" class="cgrid"></div>
+        <div id="cModBtns"><button class="kbtn small hidden" id="cDelete">Delete</button><button class="kbtn small hidden" id="cEdit">Edit</button><button class="kbtn small" id="cModFolder" data-tip="Create folders for uploading">Export for Server Perk</button></div></div></div>
+      <div class="panel" id="cVanP"><div class="phead">Character List</div><div class="pbody">
+        <div id="cPick" class="cgrid"></div>
+        <div id="cInfoP"><div id="cInfo">
+          <div id="cPorts"><div class="cport" id="cPortV"></div><div class="carrow">&#9664;</div><div class="cport" id="cPortM"></div></div>
+          <div id="cBtnRow">
+            <button class="kbtn small" id="cAssign" data-tip="Replace character with selected mod character. save when the mod character slot is empty will resume it to vanilla">Save</button>
+            <button class="kbtn small" id="cExportClient" data-tip="Create folders for uploading">Export for Client Side</button>
+          </div>
+        </div></div>
+      </div></div>
+    </div>
+    <div class="panel hidden" id="logView"><div class="phead">Log</div>
+      <div class="pbody"><div id="log"></div></div></div>
+  </div>
+  <div id="footer"><span id="charDirty" class="hidden"></span><button class="kbtn hidden" id="btnVoiceDel">DELETE VOICEPACK</button><button class="kbtn hidden" id="btnVoicepack" data-tip="Write the voicepack into your Killing Floor Sounds folder">SAVE VOICEPACK</button><span id="kfPath" class="hidden"></span><button class="kbtn hidden" id="btnKfDir">Locate game folder</button><button class="kbtn hidden" id="btnDelOne">DELETE CHARACTER</button><button class="kbtn" id="btnDelChar" disabled>DELETE CHARACTER</button><button class="kbtn" id="btnCreate" disabled data-tip="Write the character into your Killing Floor folder">SAVE CHARACTER</button></div>
+</div>
+
+<div id="tip" class="hidden"></div>
+<div id="pmenu" class="hidden"></div>
+<div id="kdrop" class="hidden"></div>
+<div id="cGhost" class="hidden"></div>
+<div id="cPkgDlg" class="hidden"><div class="panel" id="cPkgP"><div class="phead" id="cPkgHead">Package</div><div class="pbody"><div id="cForm">
+  <div class="dgrid">
+    <span class="lbl2" id="cMeshLbl">Character Pack</span><div class="dual"><select class="kcombo" id="cPack" data-tip-right="28" data-tip="Yellow: this character's .ukx is in your Killing Floor folder, but no mod package has been created for it here yet"></select><select class="kcombo" id="cMesh"></select></div>
+    <span class="lbl2" id="cUaxLbl">Voicepack</span><div class="dual"><select class="kcombo" id="cUax" data-tip-right="28" data-tip="Yellow: no mod package uses this voicepack yet"></select><select class="kcombo" id="cVgrp"></select></div>
+  </div>
+  <div id="cBioBox"><div class="cbl">Biography</div><textarea id="bio" spellcheck="false" placeholder="Character description, only shows on server perk"></textarea></div>
+  <div id="cPkgBtns"><button class="kbtn small" id="cPkgCancel">Cancel</button><button class="kbtn small" id="cCreate">Save</button></div>
+</div></div></div></div>
+<div id="vGhost" class="hidden"></div>
+<div id="vBand" class="hidden"></div>
+<div id="fpOverlay" class="hidden"><div id="fpBigWrap"><div id="fpBig"></div></div></div>
+<div class="shade" id="kfDialog"><div class="band">
+  <div id="kdTitle"></div><div id="kdBody"></div><div id="kdBtns"></div>
+</div></div>
+
+<div class="shade" id="charMenu"><div class="win">
+  <div class="wtitle">Select Character<div id="cmClose" class="clickable">&#10005;</div></div>
+  <div class="inner"><div id="cmName"></div><div id="cmGrid"></div><div id="cmPreview"></div></div>
+  <div class="wbtns"><button class="kbtn" id="cmCancel">Cancel</button><button class="kbtn" id="cmOk">OK</button></div>
+</div></div>
+<script src="app.js"></script>
+</body>
+</html>
