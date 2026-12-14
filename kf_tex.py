@@ -1,5 +1,5 @@
 """Images -> DDS. png / jpg / tiff / gif / bmp / tga are turned into DXT1 (no alpha channel) or
-DXT5 (has one) with a full mip chain, the way Killing Floor wants its textures. Needs Pillow + numpy."""
+DXT5 (has one) with a full mip chain, the way Killing Floor wants its textures. Needs Pillow."""
 import os
 import struct
 
@@ -17,77 +17,33 @@ def _pow2(n):
     return lo if n - lo < (lo << 1) - n else lo << 1
 
 
-def _bc1_color(px):
-    """px: (N, 16, 3) float -> (N, 2) uint16 endpoints (c0 > c1) and (N,) uint32 indices."""
-    import numpy as np
-    mean = px.mean(axis=1, keepdims=True)
-    d = px - mean
-    cov = np.einsum("nki,nkj->nij", d, d)
-    w, vec = np.linalg.eigh(cov)
-    axis = vec[:, :, -1]                                    # principal axis of each block
-    t = np.einsum("nki,ni->nk", d, axis)
-    p0 = mean[:, 0] + axis * t.max(axis=1, keepdims=True)
-    p1 = mean[:, 0] + axis * t.min(axis=1, keepdims=True)
-
-    def q565(c):
-        c = np.clip(np.rint(c), 0, 255)
-        r = np.clip(np.rint(c[:, 0] * 31 / 255), 0, 31).astype(np.uint32)
-        g = np.clip(np.rint(c[:, 1] * 63 / 255), 0, 63).astype(np.uint32)
-        b = np.clip(np.rint(c[:, 2] * 31 / 255), 0, 31).astype(np.uint32)
-        return (r << 11) | (g << 5) | b
-
-    def un565(v):
-        r = (v >> 11) & 31; g = (v >> 5) & 63; b = v & 31
-        return np.stack([r * 255 / 31, g * 255 / 63, b * 255 / 31], axis=1)
-
-    c0, c1 = q565(p0), q565(p1)
-    swap = c0 < c1
-    c0, c1 = np.where(swap, c1, c0), np.where(swap, c0, c1)       # 4-colour mode needs c0 > c1
-    same = c0 == c1
-    e0, e1 = un565(c0), un565(c1)
-    pal = np.stack([e0, e1, (2 * e0 + e1) / 3, (e0 + 2 * e1) / 3], axis=1)    # (N, 4, 3)
-    dist = ((px[:, :, None, :] - pal[:, None, :, :]) ** 2).sum(axis=3)        # (N, 16, 4)
-    idx = dist.argmin(axis=2).astype(np.uint32)
-    idx[same] = 0
-    packed = np.zeros(len(px), dtype=np.uint32)
-    for k in range(16):
-        packed |= idx[:, k] << (2 * k)
-    return c0.astype(np.uint16), c1.astype(np.uint16), packed
-
-
-def _bc3_alpha(a):
-    """a: (N, 16) float -> (N,) uint64 holding a0, a1 and 16 three-bit indices."""
-    import numpy as np
-    a0 = a.max(axis=1); a1 = a.min(axis=1)                    # a0 >= a1: 8-value mode
-    pal = np.stack([a0, a1] + [((7 - i) * a0 + i * a1) / 7 for i in range(1, 7)], axis=1)   # (N, 8)
-    idx = np.abs(a[:, :, None] - pal[:, None, :]).argmin(axis=2).astype(np.uint64)
-    out = a0.astype(np.uint64) | (a1.astype(np.uint64) << np.uint64(8))
-    for k in range(16):
-        out |= idx[:, k] << np.uint64(16 + 3 * k)
+def _pad4(im):
+    """Sides up to a multiple of 4 by repeating the last row / column (DXT works in 4x4 blocks)."""
+    from PIL import Image
+    w, h = im.size
+    pw, ph = (w + 3) // 4 * 4, (h + 3) // 4 * 4
+    if (pw, ph) == (w, h):
+        return im
+    out = Image.new(im.mode, (pw, ph))
+    out.paste(im, (0, 0))
+    if pw > w:
+        out.paste(im.crop((w - 1, 0, w, h)).resize((pw - w, h)), (w, 0))
+    if ph > h:
+        out.paste(out.crop((0, h - 1, pw, h)).resize((pw, ph - h)), (0, h))
     return out
 
 
-def _encode(rgba, alpha):
-    """rgba: (h, w, 4) uint8 with h, w multiples of 4 or smaller (padded by edge) -> DXT bytes."""
-    import numpy as np
-    h, w = rgba.shape[:2]
-    ph, pw = max(4, (h + 3) // 4 * 4), max(4, (w + 3) // 4 * 4)
-    if (ph, pw) != (h, w):
-        rgba = np.pad(rgba, ((0, ph - h), (0, pw - w), (0, 0)), mode="edge")
-    blocks = rgba.reshape(ph // 4, 4, pw // 4, 4, 4).transpose(0, 2, 1, 3, 4).reshape(-1, 16, 4).astype(np.float64)
-    c0, c1, ix = _bc1_color(blocks[:, :, :3])
-    n = len(blocks)
-    col = np.zeros((n, 2), dtype="<u4")
-    col[:, 0] = c0.astype(np.uint32) | (c1.astype(np.uint32) << 16)
-    col[:, 1] = ix
-    if not alpha:
-        return col.tobytes()
-    al = _bc3_alpha(blocks[:, :, 3])
-    out = np.zeros((n, 4), dtype="<u4")
-    out[:, 0] = (al & np.uint64(0xFFFFFFFF)).astype(np.uint32)
-    out[:, 1] = (al >> np.uint64(32)).astype(np.uint32)
-    out[:, 2:] = col
-    return out.tobytes()
+def _encode(im, has_alpha):
+    """One mip level as DXT1 / DXT5 blocks (Pillow's own encoder)."""
+    import io
+    im = _pad4(im.convert("RGBA" if has_alpha else "RGB"))
+    buf = io.BytesIO()
+    im.save(buf, "DDS", pixel_format="DXT5" if has_alpha else "DXT1")
+    data = buf.getvalue()[128:]
+    want = (im.width // 4) * (im.height // 4) * (16 if has_alpha else 8)
+    if len(data) != want:
+        raise RuntimeError("unexpected DDS size from Pillow (%d, expected %d)" % (len(data), want))
+    return data
 
 
 def image_to_dds(data, label="image"):
@@ -95,9 +51,8 @@ def image_to_dds(data, label="image"):
     import io
     try:
         from PIL import Image
-        import numpy as np
     except ImportError:
-        raise RuntimeError("Pillow and numpy are needed to import %s (run BuildExe.bat again)" % label)
+        raise RuntimeError("Pillow is needed to import %s (run BuildExe.bat again)" % label)
     try:
         im = Image.open(io.BytesIO(data))
         im.load()
@@ -111,8 +66,7 @@ def image_to_dds(data, label="image"):
         im = im.resize((tw, th), Image.LANCZOS)
     levels, cur = [], im
     while True:
-        arr = np.asarray(cur.convert("RGBA"), dtype=np.uint8)
-        levels.append(_encode(arr, has_alpha))
+        levels.append(_encode(cur, has_alpha))
         if cur.size == (1, 1):
             break
         cur = cur.resize((max(1, cur.size[0] // 2), max(1, cur.size[1] // 2)), Image.BOX)

@@ -353,7 +353,6 @@ class Api:
         if getattr(self, "_perk_icons_dir", None) == cm.KF_DIR:
             return self._perk_icons
         import base64
-        import numpy as np
         from PIL import Image
         out = {}
         for k, ref in self.FP_PERK_ICONS.items():
@@ -362,14 +361,18 @@ class Api:
                 if not kf_vfs.exists(p):
                     continue
                 im = Image.open(io.BytesIO(kf_vfs.read_bytes(p))).convert("RGBA")
-                a = np.array(im)
-                if a.shape[1] == 256 and a.shape[0] == 256:
-                    al = a[:, :, 3]
+                if im.size == (256, 256):
+                    al = bytearray(im.getchannel("A").tobytes())
                     for x in range(66, 190):          # the chevron: a band ~32 px tall above the lowest ink
-                        ys = np.where(al[:, x] > 0)[0]
-                        if len(ys):
-                            a[max(0, ys[-1] - 34):ys[-1] + 1, x, 3] = 0
-                    im = Image.fromarray(a)
+                        last = -1
+                        for y in range(255, -1, -1):
+                            if al[y * 256 + x] > 0:
+                                last = y
+                                break
+                        if last >= 0:
+                            for y in range(max(0, last - 34), last + 1):
+                                al[y * 256 + x] = 0
+                    im.putalpha(Image.frombytes("L", (256, 256), bytes(al)))
                 box = im.getchannel("A").point(lambda v: 255 if v > 8 else 0).getbbox()
                 if box:
                     im = im.crop(box)

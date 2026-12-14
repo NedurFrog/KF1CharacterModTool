@@ -4,14 +4,14 @@ cd /d "%~dp0"
 echo Building KF Character Tool as a standalone program...
 echo Python is needed only for this one-time build. The result runs on PCs without Python.
 echo.
-python -m pip install --upgrade pyinstaller pywebview pillow numpy
+python -m pip install --upgrade pyinstaller pywebview pillow
 if errorlevel 1 goto fail
 python -m PyInstaller --noconfirm --clean --windowed --onedir --name KFCharacterTool ^
   --icon "%~dp0icon.ico" --add-data "%~dp0web;web" --add-data "%~dp0assets;assets" ^
   --collect-all webview ^
   --exclude-module tkinter --exclude-module setuptools --exclude-module pkg_resources --exclude-module distutils ^
   --exclude-module unittest --exclude-module pydoc --exclude-module PIL._avif --exclude-module PIL._webp ^
-  --exclude-module PIL._imagingcms --exclude-module PIL._imagingtk --exclude-module PIL.ImageTk ^
+  --exclude-module PIL._imagingcms --exclude-module PIL._imagingtk --exclude-module PIL.ImageTk --exclude-module numpy ^
   --distpath "%~dp0App" ^
   --workpath "%TEMP%\KFCharacterTool_build" --specpath "%TEMP%\KFCharacterTool_build" ^
   kf_character_tool.py
