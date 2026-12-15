@@ -1334,7 +1334,7 @@ class Api:
         ext = {"jpeg": "jpg", "tiff": "tif"}.get(ext, ext)
         return ext if ext in ("png", "jpg", "dds", "tga", "tif", "bmp") else None
 
-    def export_pick(self, name, multi=False):
+    def export_pick(self, name, multi=False, default_dir="Character_T"):
         """A Save dialog. One texture: the file to write. Several: the folder it is in is used, and the extension
         picks the format (every texture is written there under its own name)."""
         start = self._last_dir.get("export") or self._last_dir.get("dds") or HERE
@@ -1344,7 +1344,7 @@ class Api:
                 import webview
                 FD = getattr(webview, "FileDialog", None)
                 mode = FD.SAVE if FD else webview.SAVE_DIALOG
-                res = self._window.create_file_dialog(mode, directory=start, save_filename=base + ".png",
+                res = self._window.create_file_dialog(mode, directory=start, save_filename=("" if multi else base + ".png"),
                                                       file_types=tuple(self.EXPORT_FORMATS.values()))
                 path = (res[0] if res else None) if isinstance(res, (list, tuple)) else res
             else:
@@ -1357,10 +1357,17 @@ class Api:
             return {"error": str(e)}
         if not path:
             return {"path": None}
-        if not self._export_fmt(path):
+        fmt = self._export_fmt(path)
+        if multi:
+            parent = os.path.dirname(path)
+            stem = os.path.splitext(os.path.basename(path))[0] if fmt else os.path.basename(path)
+            stem = re.sub(r'[<>:"/\\|?*]', "_", stem).strip() or default_dir
+            self._last_dir["export"] = parent
+            return {"path": os.path.join(parent, stem), "fmt": fmt or "png"}
+        if not fmt:
             path += ".png"
         self._last_dir["export"] = os.path.dirname(path)
-        return {"path": os.path.dirname(path) if multi else path, "fmt": self._export_fmt(path)}
+        return {"path": path, "fmt": self._export_fmt(path)}
 
     @staticmethod
     def _export_source(path):
@@ -1411,6 +1418,11 @@ class Api:
         if fmt not in self.EXPORT_FORMATS:
             return {"error": "Unknown format"}
         done, errors = 0, []
+        if len(items) > 1:
+            try:
+                os.makedirs(target, exist_ok=True)
+            except OSError as e:
+                return {"error": str(e)}
         for it, dest in self._export_names(items, target, fmt):
             try:
                 im, raw, src = self._export_source(it["path"])

@@ -25729,7 +25729,7 @@ void main() {
     ((A.busy = !0),
       cs(),
       Ne(n, e).then((i) => {
-        let __done = i.error ? () => {} : window.__saving();
+        let __done = i.error ? () => {} : window.__saving(n === "pack_move" ? (e.mode === "merge" ? "Merging..." : "Duplicating...") : n === "char_rename" ? "Renaming..." : null);
         if (i.error) return ((A.busy = !1), cs(), Tt("Cannot save", `<div class="e">${Ve(i.error)}</div>`, [{ label: "OK", primary: !0 }]));
         let s = setInterval(async () => {
           let r = await Ne("poll");
@@ -26326,7 +26326,7 @@ void main() {
   // Nothing in the character changes: slots keep pointing at the texture they had.
   async function __tvExport(texs) {
     let items = texs.map((p) => ({ path: p, name: __texName(p) })),
-      pick = await Ne("export_pick", items.length > 1 ? items.length + " textures" : items[0].name, items.length > 1);
+      pick = await Ne("export_pick", items.length > 1 ? "" : items[0].name, items.length > 1, (A.entry ? A.entry.mesh.split(".")[1] : "Character") + "_T");
     if (pick.error) return Tt("Export", `<div class="e">${Ve(pick.error)}</div>`, [{ label: "OK", primary: !0 }]);
     let target = pick.path,
       fmt = pick.fmt;
@@ -27200,10 +27200,10 @@ void main() {
   }
   window.__kfx = { portraitImport: __portraitImport, cropCurrent: __cropCurrent, skipFlags: __skipFlags, setDiffuse: __setDiffuse };
 
-  window.__saving = () => (
-    Tt("Saving...", "", [{ label: "CANCEL", primary: !0, keepOpen: !0, onClick: () => { Ne("cancel"); } }]),
+  window.__saving = (title) => (
+    Tt(title || "Saving...", "", [{ label: "CANCEL", primary: !0, keepOpen: !0, onClick: () => { Ne("cancel"); } }]),
     () => {
-      ee("kdTitle").textContent === "Saving..." && Eh();
+      ee("kdTitle").textContent === (title || "Saving...") && Eh();
     }
   );
   async function Yv() {
