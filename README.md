@@ -1,29 +1,31 @@
 # KF1CharacterModTool
 
-A desktop tool for Killing Floor 1 character modders. It handles the tedious UCC and UnrealEd steps, so you can go from a mesh to a working in-game character in a few clicks.
-
-## What it does
-- **Create and edit characters:** import a .psk, set up materials, portrait and first-person sleeves, then save. Textures, shaders and packages are built for you.
-- **Character packs:** keep many characters in one pack. Duplicate, merge, rename and delete them, with unsaved edits kept while you switch packs.
-- **Texture viewer:** organise textures, shaders and combiners in groups, and drag them onto material slots.
-- **Live 3D preview:** check the model, the portrait and a first-person view with real weapons and animations before you compile.
-- **Voice packs:** build voice packs and voice groups, auto-assign voicelines by file name and preview them in the tool.
-- **Compile:** compiles the character mod and checks for missing models, textures or voice packs before you ship.
-
-Everything runs on your own game folder. Nothing is uploaded anywhere.
+KF1CMT is a tool made for character modder to streamline the workflow, minimize the tedious process in SDK.
+A lot of features are kinda hidden because I want to avoid too many buttons on the UI, but you can discover most of them by left click or right click something.
 
 ## Requirements
-Windows 10 or 11 and a Killing Floor 1 install (found through Steam, or pick the folder once). The tool compiles with the game's own `UCC.exe`. No internet is used.
+Killing Floor 1 game and Killing Floor 1 SDK (SDK is optional but functions will be limited)
 
-## Run
-- **Built app:** download `KF1CharacterModTool.zip` from Releases, extract it and run `KF1CharacterModTool.exe`.
-- **From source:** needs Python, `pip install pywebview pillow`, then run `KF1CharacterModTool.bat`. Build the exe with `BuildExe.bat`.
+## Feature
+**Model**
+- Model reimports itself when you alt tab out. If you are weight painting in blender and export the .psk, you will see the change immediately.
+- Previews model using in-game animation by right clicking their model.
+- Mesh properties matches the KF character automatically, you can scale the character and it will adjust the offset with floor for you to avoid characters clipping or floating.
 
-## Layout
-- `src/` - the Python modules (`kf_character_tool.py` is the entry point)
-- `web/` - the window UI (HTML, JS, fonts)
-- `assets/` - bundled templates and placeholder textures
-- `stubs/` - build helper used by `BuildExe.bat`
+**Texture**
+- Support .png .jpeg .tga .tiff .bmp import, when the texture package gets saved, they will be converted to .dds and store inside .utx. Texture with alpha gets converted to DXT5.
+- Can create Shader or Combiner. Shader supports Opacity, Selfillum texture, Combiner will automatically assign weapon_reflection_env so you just need to assign diffuse texture.
+- If a non 1:2 texture gets assigned to be portrait, you can crop it to 1:2. It will be saved as 256x512.
+- You can preview First person sleeves texture with the preview window which shows you the in-game arm mesh running weapon animations.
 
-## License
-MIT - see `LICENSE`.
+**Voice**
+- Auto Assign : Reads the file name of your imported sounds and automatically assign them to soundgroups.
+- Soundgroup without any sound assigned or imported sound that didn't get used anywhere will be marked red.
+- If your .uax contains multiple groups, you can select multiple sounds and immediately move them to other groups by right click and select Move to.
+
+**Character**
+- "Character" in KF1CMT means it has a mesh from a .ukx, voicelines from a .uax, and two .u for both Client-sided and Server-Perk. (because extending PlayerRecordClass will greylist client-sided mod so I separated them)
+- "Character Collection" in KF1CMT means a collection which you can assign multiple characters to. their compile files are stored in only one .u
+- Change Character Voicepack : select other voicepack, and the compiled files will be updated to read the new assigned voicepack.
+- Export as Client-sided or Server Perk : character mod only for server perk can be converted to client-sided.
+- Change Client-sided character slot : drag and drop mod character, and the client-side replacement updates immediately.
