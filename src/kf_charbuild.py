@@ -1,5 +1,5 @@
 """
-kf_charbuild.py - the "Create Character" pipeline of the KF Character Tool.
+kf_charbuild.py - the "Create Character" pipeline of the KF1CharacterModTool.
 
   1. <Name>_T.utx  written directly (textures, optional <Name>_M mask, shaders)
   2. <Name>_A.ukx  .psk imported by UCC (British_Soldier1 mesh properties, chosen

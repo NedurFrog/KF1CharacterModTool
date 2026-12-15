@@ -1,4 +1,4 @@
-# KF Character Tool
+# KF1CharacterModTool
 
 A desktop tool for Killing Floor 1 character modders. It handles the tedious UCC and UnrealEd steps, so you can go from a mesh to a working in-game character in a few clicks.
 
@@ -16,8 +16,8 @@ Everything runs on your own game folder. Nothing is uploaded anywhere.
 Windows 10 or 11 and a Killing Floor 1 install (found through Steam, or pick the folder once). The tool compiles with the game's own `UCC.exe`. No internet is used.
 
 ## Run
-- **Built app:** download `KFCharacterTool.zip` from Releases, extract it and run `KFCharacterTool.exe`.
-- **From source:** needs Python, `pip install pywebview pillow`, then run `KFCharacterTool.bat`. Build the exe with `BuildExe.bat`.
+- **Built app:** download `KF1CharacterModTool.zip` from Releases, extract it and run `KF1CharacterModTool.exe`.
+- **From source:** needs Python, `pip install pywebview pillow`, then run `KF1CharacterModTool.bat`. Build the exe with `BuildExe.bat`.
 
 ## Layout
 - `src/` - the Python modules (`kf_character_tool.py` is the entry point)

@@ -28532,7 +28532,7 @@ void main() {
       popMenuAt: Bv,
     }),
     tu({ api: Ne, state: A, log: xt, kfDialog: Tt, closeDialog: Eh, esc: Ve, b64ToBuf: Rn, ddsToTexture: xh, makeThumb: Gn, popMenuAt: Bv }),
-    xt(`KF Character Tool  \xB7  KF folder: ${A.cfg.kf_ok ? A.cfg.kf_dir : "not found"}`),
+    xt(`KF1CharacterModTool  \xB7  KF folder: ${A.cfg.kf_ok ? A.cfg.kf_dir : "not found"}`),
     A.cfg.kf_ok ? await Zv() : yl(),
     (window.__kfReady = !0),
     A.cfg.kf_ok && setTimeout(() => Nl().catch(() => {}), 600),          // the Character tab's portraits load now, not when it opens

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-KF Character Tool - import a .psk, assign textures, set scale, Create Character.
+KF1CharacterModTool - import a .psk, assign textures, set scale, Create Character.
 
   python kf_character_tool.py            app window (needs: pip install pywebview)
   python kf_character_tool.py --browser  same UI in a web browser instead (file dialogs via tkinter)
@@ -2396,7 +2396,7 @@ def serve(api, port=8765, open_browser=True):
 
     srv = ThreadingHTTPServer(("127.0.0.1", port), H)
     url = "http://127.0.0.1:%d/index.html" % port
-    print("KF Character Tool running at " + url + "  (Ctrl+C to quit)")
+    print("KF1CharacterModTool running at " + url + "  (Ctrl+C to quit)")
     if open_browser:
         import webbrowser
         webbrowser.open(url)
@@ -2439,15 +2439,15 @@ def main():
     try:
         import webview
     except ImportError:
-        msg = ("The KF Character Tool window needs the pywebview package.\n\n"
-               "Run KFCharacterTool.bat - it offers to install it - or run:\n    python -m pip install pywebview")
+        msg = ("The KF1CharacterModTool window needs the pywebview package.\n\n"
+               "Run KF1CharacterModTool.bat - it offers to install it - or run:\n    python -m pip install pywebview")
         try:
             import ctypes
-            ctypes.windll.user32.MessageBoxW(0, msg, "KF Character Tool", 0x10)
+            ctypes.windll.user32.MessageBoxW(0, msg, "KF1CharacterModTool", 0x10)
         except Exception:  # noqa: BLE001
             print(msg)
         return
-    window = webview.create_window("KF Character Tool", os.path.join(WEB, "index.html"), js_api=api,
+    window = webview.create_window("KF1CharacterModTool", os.path.join(WEB, "index.html"), js_api=api,
                                    width=1600, height=920, min_size=(1280, 760), background_color="#0c0c0c")
     api._window = window
 

@@ -3,7 +3,7 @@ kf_paths.py - where things are, for both the .py scripts and the packaged .exe.
 
   BASE      read-only files shipped with the tool (web UI, bundled Template, animation)
   APP_DIR   folder of the .exe / scripts (crash log goes here)
-  settings  %APPDATA%\\KFCharacterTool\\settings.json  (remembers the KF folder)
+  settings  %APPDATA%\\KF1CharacterModTool\\settings.json  (remembers the KF folder)
 """
 import json
 import os
@@ -18,7 +18,29 @@ ASSETS = os.path.join(BASE, "assets")
 WEB = os.path.join(BASE, "web")
 # vanilla .upl files that can not be used in the game: never read, listed or offered anywhere
 UNUSABLE_UPL = {"harchier_spebbington.upl"}
-SETTINGS = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "KFCharacterTool", "settings.json")
+SETTINGS = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "KF1CharacterModTool", "settings.json")
+
+
+def _migrate_old_settings():
+    """The app used to be called KFCharacterTool: its saved settings and projects are copied over once."""
+    import shutil
+    old = os.path.join(os.path.dirname(os.path.dirname(SETTINGS)), "KFCharacterTool")
+    new = os.path.dirname(SETTINGS)
+    try:
+        if os.path.isdir(old) and not os.path.exists(SETTINGS):
+            os.makedirs(new, exist_ok=True)
+            for name in ("settings.json", "projects"):
+                src = os.path.join(old, name)
+                dst = os.path.join(new, name)
+                if os.path.isfile(src):
+                    shutil.copy2(src, dst)
+                elif os.path.isdir(src) and not os.path.exists(dst):
+                    shutil.copytree(src, dst)
+    except OSError:
+        pass
+
+
+_migrate_old_settings()
 
 
 def load_settings():
