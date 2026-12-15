@@ -1323,6 +1323,119 @@ class Api:
         except Exception as e:  # noqa: BLE001
             return {"error": "can't preview %s: %s" % (os.path.basename(path), e)}
 
+    # -- export a texture to a picture file ---------------------------------------
+    EXPORT_FORMATS = {"dds": "DDS texture (*.dds)", "png": "PNG image (*.png)", "tga": "Targa image (*.tga)",
+                      "jpg": "JPEG image (*.jpg;*.jpeg)", "bmp": "Bitmap (*.bmp)", "tif": "TIFF image (*.tif;*.tiff)",
+                      "gif": "GIF image (*.gif)"}
+    EXPORT_NO_ALPHA = ("jpg", "gif")                       # formats that can't keep the alpha channel
+
+    @staticmethod
+    def _export_fmt(path):
+        ext = os.path.splitext(path)[1].lower().lstrip(".")
+        return {"jpeg": "jpg", "tiff": "tif"}.get(ext, ext) if ext in ("dds", "png", "tga", "jpg", "jpeg", "bmp", "tif", "tiff", "gif") else None
+
+    def export_pick(self, name, folder=False):
+        """Where to put the export: a file name (one texture, the extension picks the format) or a folder (several)."""
+        start = self._last_dir.get("export") or self._last_dir.get("dds") or HERE
+        try:
+            if self._window is not None:
+                import webview
+                FD = getattr(webview, "FileDialog", None)
+                if folder:
+                    mode = FD.FOLDER if FD else webview.FOLDER_DIALOG
+                    res = self._window.create_file_dialog(mode, directory=start)
+                else:
+                    mode = FD.SAVE if FD else webview.SAVE_DIALOG
+                    base = re.sub(r'[<>:"/\\|?*]', "_", re.sub(r"\.(dds|png|jpe?g|tga|tiff?|bmp|gif)$", "", name or "texture", flags=re.I))
+                    res = self._window.create_file_dialog(mode, directory=start, save_filename=base + ".dds",
+                                                          file_types=tuple(self.EXPORT_FORMATS.values()))
+                path = (res[0] if res else None) if isinstance(res, (list, tuple)) else res
+            else:
+                import tkinter
+                from tkinter import filedialog
+                root = tkinter.Tk(); root.withdraw(); root.attributes("-topmost", True)
+                path = filedialog.askdirectory(initialdir=start) if folder else filedialog.asksaveasfilename(initialdir=start, initialfile=(name or "texture") + ".dds")
+                root.destroy()
+        except Exception as e:  # noqa: BLE001
+            return {"error": str(e)}
+        if not path:
+            return {"path": None}
+        self._last_dir["export"] = path if folder else os.path.dirname(path)
+        if not folder and not self._export_fmt(path):
+            path += ".dds"
+        return {"path": path}
+
+    @staticmethod
+    def _export_source(path):
+        """(Pillow image, the .dds bytes it came from or None, the picture file it came from or None)."""
+        from PIL import Image
+        import kf_tex
+        if not kf_vfs.is_virtual(path) and kf_tex.is_image(path):
+            return Image.open(path), None, path
+        raw = kf_vfs.read_bytes(path)
+        try:
+            return Image.open(io.BytesIO(raw)), raw, None
+        except Exception:  # noqa: BLE001
+            return None, raw, None                          # a .dds Pillow can't show: fine for a .dds export
+
+    def _export_names(self, items, target, fmt):
+        """[(item, file path)] - one file, or one per texture in the folder (clashing names get _2, _3)."""
+        if not os.path.isdir(target) and len(items) == 1:
+            return [(items[0], target)]
+        used, out = {}, []
+        for it in items:
+            base = re.sub(r'[<>:"/\\|?*]', "_", re.sub(r"\.(dds|png|jpe?g|tga|tiff?|bmp|gif)$", "", it["name"] or "texture", flags=re.I)) or "texture"
+            n = used.get(base.lower(), 0) + 1
+            used[base.lower()] = n
+            out.append((it, os.path.join(target, "%s%s.%s" % (base, "" if n == 1 else "_%d" % n, fmt))))
+        return out
+
+    def export_check(self, items, target, fmt=None):
+        """What to warn about before exporting: pictures whose alpha would be lost, files that already exist."""
+        fmt = self._export_fmt(target) if (not fmt and not os.path.isdir(target)) else fmt
+        if fmt not in self.EXPORT_FORMATS:
+            return {"error": "Unknown format"}
+        alpha, exists = [], []
+        for it, dest in self._export_names(items, target, fmt):
+            if len(items) > 1 and os.path.exists(dest):
+                exists.append(os.path.basename(dest))
+            if fmt in self.EXPORT_NO_ALPHA:
+                try:
+                    im = self._export_source(it["path"])[0]
+                    if im is not None and "A" in im.convert("RGBA").getbands() and im.convert("RGBA").getchannel("A").getextrema()[0] < 255:
+                        alpha.append(it["name"])
+                except Exception:  # noqa: BLE001
+                    pass
+        return {"fmt": fmt, "alpha": alpha, "exists": exists}
+
+    def export_run(self, items, target, fmt=None):
+        import kf_tex
+        fmt = self._export_fmt(target) if (not fmt and not os.path.isdir(target)) else fmt
+        if fmt not in self.EXPORT_FORMATS:
+            return {"error": "Unknown format"}
+        done, errors = 0, []
+        for it, dest in self._export_names(items, target, fmt):
+            try:
+                im, raw, src = self._export_source(it["path"])
+                if fmt == "dds":
+                    data = raw if raw is not None else kf_tex.image_to_dds(open(src, "rb").read(), it["name"])
+                    with open(dest, "wb") as fh:
+                        fh.write(data)
+                else:
+                    if im is None:
+                        raise ValueError("this .dds format can only be exported as .dds")
+                    im.load()
+                    if fmt == "jpg":
+                        im.convert("RGB").save(dest, "JPEG", quality=95)
+                    elif fmt == "gif":
+                        im.convert("RGB").quantize(256).save(dest, "GIF")
+                    else:
+                        im.convert("RGBA").save(dest, {"png": "PNG", "tga": "TGA", "bmp": "BMP", "tif": "TIFF"}[fmt])
+                done += 1
+            except Exception as e:  # noqa: BLE001
+                errors.append("%s: %s" % (it["name"], e))
+        return {"done": done, "errors": errors}
+
     # -- build ----------------------------------------------------------------
     def check(self, job):
         errors, warnings = cb.check(job)

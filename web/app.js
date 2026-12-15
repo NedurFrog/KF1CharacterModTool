@@ -26317,6 +26317,37 @@ void main() {
       (v) => ((A.texNames[p] = v), Xt()),
     );
   }
+  // Export: one texture -> a file name (its extension picks the format), several -> a folder + a format.
+  // Nothing in the character changes: slots keep pointing at the texture they had.
+  async function __tvExport(texs) {
+    let items = texs.map((p) => ({ path: p, name: __texName(p) })),
+      fmt = null,
+      target;
+    if (items.length > 1) {
+      fmt = await new Promise((res) =>
+        Tt(
+          "Export " + items.length + " textures",
+          `<div class="dgrid" style="margin-top:12px"><span class="lbl2">Format</span><select class="kcombo" id="kdFmt">${[["dds", "DDS"], ["png", "PNG"], ["tga", "TGA"], ["jpg", "JPG"], ["bmp", "BMP"], ["tif", "TIFF"], ["gif", "GIF"]].map((f) => `<option value="${f[0]}">${f[1]}</option>`).join("")}</select></div>`,
+          [{ label: "CANCEL", onClick: () => res(null) }, { label: "EXPORT", primary: !0, onClick: () => res(ee("kdFmt").value) }],
+        ),
+      );
+      if (!fmt) return;
+    }
+    let pick = await Ne("export_pick", items[0].name, items.length > 1);
+    if (pick.error) return Tt("Export", `<div class="e">${Ve(pick.error)}</div>`, [{ label: "OK", primary: !0 }]);
+    if (!(target = pick.path)) return;
+    let c = await Ne("export_check", items, target, fmt);
+    if (c.error) return Tt("Export", `<div class="e">${Ve(c.error)}</div>`, [{ label: "OK", primary: !0 }]);
+    let go = async () => {
+      let r = await Ne("export_run", items, target, c.fmt);
+      (r.error || (r.errors && r.errors.length)) && Tt("Export failed", `<div class="e small">${(r.error ? [r.error] : r.errors).map(Ve).join("<br>")}</div>`, [{ label: "OK", primary: !0 }]);
+    };
+    if (!c.alpha.length && !c.exists.length) return go();
+    let lines = [];
+    c.alpha.length && lines.push(`<div>${c.fmt.toUpperCase()} can't keep transparency:</div><div class="small">${[...new Set(c.alpha)].map(Ve).join("<br>")}</div>`);
+    c.exists.length && lines.push(`<div style="margin-top:8px">Will replace:</div><div class="small">${c.exists.map(Ve).join("<br>")}</div>`);
+    Tt("Export", lines.join(""), [{ label: "CANCEL" }, { label: "EXPORT", primary: !0, onClick: go }]);
+  }
   function __tvRenameMat(p) {
     let slot = __matSlot(p),
       base = __texName(p);
@@ -26758,6 +26789,7 @@ void main() {
           mats = sel.filter((x) => __isMat(x));
         if (!texs.length && !mats.length) return;
         return Bv(ev.clientX, ev.clientY, [
+          ...(texs.length ? [["Export", () => __tvExport(texs)]] : []),
           ...(sel.length === 1 ? [["Rename", () => (__isMat(sel[0]) ? __tvRenameMat(sel[0]) : __tvRenameTex(sel[0]))]] : []),
           ["Delete", () => __tvDelete(sel)],
         ]);
