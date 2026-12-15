@@ -1,4 +1,4 @@
-# KF1CharacterModTool
+# KF1CMT - Killing Floor 1 Character Mod Tool
 
 KF1CMT is a tool made for character modder to streamline the workflow, minimize the tedious process in SDK.
 A lot of features are kinda hidden because I want to avoid too many buttons on the UI, but you can discover most of them by left click or right click something.
