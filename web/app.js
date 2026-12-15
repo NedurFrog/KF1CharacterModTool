@@ -25165,7 +25165,7 @@ void main() {
                 (ta(), e.value !== a.value && ((e.value = a.value), e.dispatchEvent(new Event("change", { bubbles: !0 }))));
               }),
             (o.oncontextmenu = (l) => {
-              (l.preventDefault(), l.stopPropagation(), e.id === "fpWep" && (__fpFav(a.value), o.classList.toggle("fav"), (a.className = o.classList.contains("fav") ? "fav" : "")), e.id === "charSel" && a.value.startsWith("u:") && _uMenu(l.clientX, l.clientY, a.value.slice(2)), e.id === "charSub" && a.value.startsWith("m:") && __chMenu(l.clientX, l.clientY, A.pack, a.value.slice(2)));
+              (l.preventDefault(), l.stopPropagation(), e.id === "fpWep" && (__fpFav(a.value), o.classList.toggle("fav"), (a.className = o.classList.contains("fav") ? "fav" : "")), e.id === "charSel" && a.value.startsWith("u:") && _uMenu(l.clientX, l.clientY, a.value.slice(2)), e.id === "charSub" && a.value.startsWith("m:") && __chMenu(l.clientX, l.clientY, A.pack || (A.entry ? ia(A.entry) : null), a.value.slice(2)));
             }),
             e.id === "charSel" && a.value.startsWith("u:") && (o.onmousedown = (ev) => __packDragStart(ev, o, a.value.slice(2))),
             t.appendChild(o));
@@ -25392,7 +25392,7 @@ void main() {
   var qv = (n, e) => Qe.list.find((t) => t.mesh.toLowerCase() === `${n}.${e}`.toLowerCase());
 
   // ===== unsaved character packs stay in the session =====
-  var __SF = ["psk", "slots", "extras", "thumbs", "portraitTex", "sel", "extraTex", "savedSnap", "renamedPkg", "texPool", "texGroups", "tvDirty", "tvHidden", "tvUtx", "texNames", "tvGroups", "tvSel", "portraitSrc", "sleevesCustom", "customSleeves", "sleeveRef", "texFrom", "tvGroupsFor", "tvOther", "texRev", "entry", "importPack"];
+  var __SF = ["psk", "slots", "extras", "thumbs", "portraitTex", "sel", "extraTex", "savedSnap", "renamedPkg", "texPool", "texGroups", "tvDirty", "tvHidden", "tvUtx", "texNames", "tvGroups", "tvSel", "portraitSrc", "sleevesCustom", "dupKeep", "customSleeves", "sleeveRef", "texFrom", "tvGroupsFor", "tvOther", "texRev", "entry", "importPack"];
   function __ST() {
     return A.stash || (A.stash = new Map());
   }
@@ -25455,7 +25455,7 @@ void main() {
         e = !!A.importPack,
         t = e ? ee("charname").value.trim().replace(/[^A-Za-z0-9_]/g, "_") : A.entry.mesh.split(".")[1],
         i = qf(n),
-        job = { mode: e ? "add" : "save", pack_ukx: n, tex_pkg: i, character: t, slots: A.slots.map(Uf), portrait: A.extras.portrait, sleeves: A.sleevesCustom ? A.extras.sleeves : null, scale: A.scale, psk: A.psk.path },
+        job = { mode: e ? "add" : "save", pack_ukx: n, tex_pkg: i, character: t, slots: A.slots.map(Uf), portrait: A.extras.portrait, sleeves: A.sleevesCustom ? A.extras.sleeves : null, scale: A.scale, keep_names: !!A.dupKeep, psk: A.psk.path },
         err = await __runJob("pack_save", job);
       if (err) return err;
       await ra();
@@ -25513,12 +25513,12 @@ void main() {
     if (!t && ((t = await Ne("pack_entry", n, e)), t.error))
       return Tt("Cannot open " + e, `<div class="e">${Ve(t.error)}</div>`, [{ label: "OK", primary: !0 }]);
     let __same = !!A.entry && !A.importPack && ia(A.entry) === ia(t) && A.entry.mesh !== t.mesh;
-    A.importPack = null;
     A.keepViewer = __same;
     A.keepSel = A.psk ? (A.sel === "sleeves" ? 0 : A.sel) : null;
     A.switching = !!A.psk;
     let __pend = __sw ? __snap() : null,
       __old = A.psk;
+    A.importPack = null;
     A.noDispose = !!__pend;
     try {
       await wh(t);
@@ -25710,7 +25710,7 @@ void main() {
   }
   ee("charSub").addEventListener("contextmenu", (ev) => {
     let v = ee("charSub").value;
-    v.startsWith("m:") && (ev.preventDefault(), ta(), __chMenu(ev.clientX, ev.clientY, A.pack, v.slice(2)));
+    v.startsWith("m:") && (ev.preventDefault(), ta(), __chMenu(ev.clientX, ev.clientY, A.pack || (A.entry ? ia(A.entry) : null), v.slice(2)));
   });
   ee("charSub").onchange = async () => {
     let n = ee("charSub").value;
@@ -25764,6 +25764,7 @@ void main() {
         portrait: A.extras.portrait,
         sleeves: A.sleevesCustom ? A.extras.sleeves : null,
         scale: A.scale,
+        keep_names: !!A.dupKeep,
         psk: A.psk.path,
       };
     Tt(
@@ -25851,6 +25852,7 @@ void main() {
       return;
     }
     ((A.entry = null),
+      (A.dupKeep = !1),
       (A.importPack = n || null),
       (await bh(e, null)) &&
         (Ne("set_setting", "last", { kind: "file", path: A.psk.path, name: ee("charname").value }), ha(ee("charname").value)));
@@ -25860,7 +25862,7 @@ void main() {
       t = () => {
         ((A.entry = e), ar(), e || fs());
       };
-    ((A.entry = n), (A.importPack = null));
+    ((A.entry = n), (A.importPack = null), (A.dupKeep = !1));
     let i = __preGet(A.pre.open, n.mesh) || (await Ne("open_character", n)),
       s = i.psk;
     if (!s) {
@@ -26324,9 +26326,43 @@ void main() {
   }
   // Export: one texture -> a file name (its extension picks the format), several -> a folder + a format.
   // Nothing in the character changes: slots keep pointing at the texture they had.
+  // several textures: where to, and which format
+  function __tvExportMulti(count) {
+    let last = A.expLast || { loc: "", fmt: "png" },
+      fm = [["png", "PNG"], ["jpg", "JPEG"], ["dds", "DDS"], ["tga", "TGA"], ["tif", "TIFF"], ["bmp", "BMP"]];
+    return new Promise((res) => {
+      Tt(
+        "Export " + count + " textures",
+        `<div class="dgrid"><span class="lbl2">Location</span><input class="kname" id="kdLoc" readonly spellcheck="false" placeholder="Click to choose a folder" value="${Ve(last.loc)}" style="cursor:pointer"><span class="lbl2">Format</span><select class="kcombo" id="kdFmt">${fm.map((f) => `<option value="${f[0]}"${f[0] === last.fmt ? " selected" : ""}>${f[1]}</option>`).join("")}</select></div><div class="e small" id="kdLocErr"></div>`,
+        [
+          { label: "CANCEL", onClick: () => res({ path: null }) },
+          {
+            label: "EXPORT",
+            primary: !0,
+            keepOpen: !0,
+            onClick: () => {
+              let loc = ee("kdLoc").value,
+                fmt = ee("kdFmt").value;
+              if (!loc) return void (ee("kdLocErr").textContent = "Choose a location.");
+              A.expLast = { loc, fmt };
+              (Eh(), res({ path: loc, fmt }));
+            },
+          },
+        ],
+      );
+      setTimeout(() => {
+        let inp = ee("kdLoc");
+        inp &&
+          (inp.onclick = async () => {
+            let r = await Ne("export_folder");
+            r && r.path && ((inp.value = r.path), (ee("kdLocErr").textContent = ""));
+          });
+      }, 0);
+    });
+  }
   async function __tvExport(texs) {
     let items = texs.map((p) => ({ path: p, name: __texName(p) })),
-      pick = await Ne("export_pick", items.length > 1 ? "" : items[0].name, items.length > 1, (A.entry ? A.entry.mesh.split(".")[1] : "Character") + "_T");
+      pick = items.length > 1 ? await __tvExportMulti(items.length) : await Ne("export_pick", items[0].name, !1);
     if (pick.error) return Tt("Export", `<div class="e">${Ve(pick.error)}</div>`, [{ label: "OK", primary: !0 }]);
     let target = pick.path,
       fmt = pick.fmt;
@@ -26865,13 +26901,52 @@ void main() {
   function __pkQuestion(src, dst, mode) {
     let merge = mode === "merge";
     if (A.busy) return;
+    if (!merge) return __pkRun(src, dst, mode, null);
     if (merge && __pkDirtyOpen(src)) return __pkFail("Merge", "The open character has unsaved changes. Save it first, so they are not lost.");
     Tt(`${merge ? "Merge" : "Duplicate"} ${Ve(src)} to ${Ve(dst)}?`, `<div>${merge ? `This will move all characters and textures from ${Ve(src)} to ${Ve(dst)} and delete ${Ve(src)}.` : `Duplicate characters from ${Ve(src)} to ${Ve(dst)}.`}</div>`, [
       { label: "NO" },
       { label: "YES", primary: !0, onClick: () => __pkRun(src, dst, mode, null) },
     ]);
   }
+  function __dupFrom(src, dst, character) {
+    let o = __openChar(),
+      mem = (_l().members.get(src) || []).filter(Boolean),
+      ch = character || (o && o.pack.toLowerCase() === src.toLowerCase() ? o.mesh : mem.length === 1 ? mem[0] : null);
+    if (!ch) return __pkFail("Duplicate", "Open the character you want to duplicate first.");
+    return __dupToPack(src, ch, dst);
+  }
+  // copies the character (mesh and the textures it uses) into the other pack's unsaved state; nothing is written until that pack is saved
+  async function __dupToPack(src, ch, dst) {
+    if (A.busy) return;
+    let key = dst.toLowerCase(),
+      openKey = __pkKey();
+    if ((_l().members.get(dst) || []).some((x) => x.toLowerCase() === ch.toLowerCase())) return __pkFail("Duplicate", `${Ve(dst)} already has ${Ve(ch)}.`);
+    if (__ST().has(key) || (openKey && openKey.toLowerCase() === key && __curDirty())) return __pkFail("Duplicate", `${Ve(dst)} has unsaved changes. Save it first.`);
+    let o = __openChar(),
+      prev = o && !A.importPack ? o : null,
+      pend = __curDirty() ? __snap() : null,
+      old = A.psk,
+      ent = qv(src, ch) || (await Ne("pack_entry", src, ch));
+    if (ent.error) return __pkFail("Duplicate", Ve(ent.error));
+    A.noDispose = !!pend;
+    try {
+      await wh(ent);
+    } finally {
+      A.noDispose = !1;
+    }
+    if (A.psk === old || A.entry !== ent) return;
+    pend && __ST().set(pend.key, pend);
+    (A.tvDirty && A.tvDirty.clear(), (A.tvUtx = null));
+    Object.assign(A, { entry: null, importPack: dst, dupKeep: !0, savedSnap: null, renamedPkg: !1 });
+    ee("charname").value = ch;
+    (ar(), Xt(), _updDirty(), setTimeout(__tvPackLoad, 0));
+    xt(`Duplicated ${ch} into ${dst} - not saved yet`);
+    if (pend) __restore(pend.key, !0);
+    else if (prev && prev.pack.toLowerCase() !== key) await xl(prev.pack, prev.mesh);
+    __markPacks();
+  }
   function __pkRun(src, dst, mode, character) {
+    if (mode === "duplicate") return __dupFrom(src, dst, character);
     let o = __openChar(),
       cur = o && o.pack.toLowerCase() === src.toLowerCase() ? o.mesh : null;
     $f("pack_move", { src, dst, mode, character }, async () => {
@@ -26888,7 +26963,7 @@ void main() {
     Bv(x, y, [
       ["Duplicate", () => (ta(), __chMove(pack, ch, "duplicate"))],
       ["Rename", () => (ta(), __chRename(pack, ch))],
-      ["Delete", () => (ta(), Yf(pack, ch))],
+      ["Delete", () => (ta(), A.pack ? Yf(pack, ch) : ee("btnDelChar").onclick())],
     ]);
   }
   function __chMove(pack, ch, mode) {

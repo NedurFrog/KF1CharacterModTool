@@ -1334,6 +1334,29 @@ class Api:
         ext = {"jpeg": "jpg", "tiff": "tif"}.get(ext, ext)
         return ext if ext in ("png", "jpg", "dds", "tga", "tif", "bmp") else None
 
+    def export_folder(self):
+        """Folder dialog for exporting several textures."""
+        start = self._last_dir.get("export") or HERE
+        if not os.path.isdir(start):
+            start = HERE
+        try:
+            if self._window is not None:
+                import webview
+                mode = webview.FileDialog.FOLDER if hasattr(webview, "FileDialog") else webview.FOLDER_DIALOG
+                res = self._window.create_file_dialog(mode, directory=start)
+                path = (res[0] if res else None) if isinstance(res, (list, tuple)) else res
+            else:
+                import tkinter
+                from tkinter import filedialog
+                root = tkinter.Tk(); root.withdraw(); root.attributes("-topmost", True)
+                path = filedialog.askdirectory(initialdir=start) or None
+                root.destroy()
+        except Exception as e:  # noqa: BLE001
+            return {"error": str(e)}
+        if path:
+            self._last_dir["export"] = path
+        return {"path": path or None}
+
     def export_pick(self, name, multi=False, default_dir="Character_T"):
         """A Save dialog. One texture: the file to write. Several: the folder it is in is used, and the extension
         picks the format (every texture is written there under its own name)."""
