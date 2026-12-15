@@ -1,3 +1,5 @@
+<img width="1280" height="720" alt="KF1CMTThumbnail" src="https://github.com/user-attachments/assets/c3d1a5f7-bca0-4ae2-8da6-52e6949b46eb" />
+
 # KF1CMT - Killing Floor 1 Character Mod Tool
 
 KF1CMT is a tool made for character modder to streamline the workflow, minimize the tedious process in SDK.
@@ -5,8 +7,10 @@ A lot of features are kinda hidden because I want to avoid too many buttons on t
 
 Client-sided mod made by this mod supports perk progression and it can also create Server Perk mod.
 
+
 ## Requirements
 Killing Floor 1 game and Killing Floor 1 SDK (SDK is optional but functions will be limited)
+
 
 ## Feature
 **Model**
