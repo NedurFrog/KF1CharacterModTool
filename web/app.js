@@ -24974,6 +24974,7 @@ void main() {
     return A.psk
       ? JSON.stringify({
           psk: A.psk.path,
+          rev: A.psk.rev || 0,
           name: ee("charname").value.trim(),
           scale: +Number(A.scale).toFixed(4),
           bio: ee("bio").value,
@@ -25354,6 +25355,7 @@ void main() {
       !s.includes(a) && a.tex && a.tex.dispose();
     });
     let r = _n ? _n.time : 0;
+    t.rev = ((A.psk && A.psk.rev) || 0) + 1;
     ((A.psk = t),
       (A.slots = s),
       typeof A.sel == "number" && A.sel >= s.length && (A.sel = 0),
@@ -25392,7 +25394,7 @@ void main() {
   var qv = (n, e) => Qe.list.find((t) => t.mesh.toLowerCase() === `${n}.${e}`.toLowerCase());
 
   // ===== unsaved character packs stay in the session =====
-  var __SF = ["psk", "slots", "extras", "thumbs", "portraitTex", "sel", "extraTex", "savedSnap", "renamedPkg", "texPool", "texGroups", "tvDirty", "tvHidden", "tvUtx", "texNames", "tvGroups", "tvSel", "portraitSrc", "sleevesCustom", "dupKeep", "customSleeves", "sleeveRef", "texFrom", "tvGroupsFor", "tvOther", "texRev", "entry", "importPack"];
+  var __SF = ["psk", "slots", "extras", "thumbs", "portraitTex", "sel", "extraTex", "savedSnap", "renamedPkg", "texPool", "texGroups", "tvDirty", "tvHidden", "tvUtx", "texNames", "tvGroups", "tvSel", "portraitSrc", "sleevesCustom", "dupKeep", "dupLoc", "dupRef", "customSleeves", "sleeveRef", "texFrom", "tvGroupsFor", "tvOther", "texRev", "entry", "importPack"];
   function __ST() {
     return A.stash || (A.stash = new Map());
   }
@@ -25420,6 +25422,12 @@ void main() {
       o.classList.toggle("warn", (!!k && k.toLowerCase() === p && cd) || __ST().has(p));
     });
     sel.classList.toggle("warn", cd);
+    let sub = ee("charSub");
+    if (sub) {
+      let cur = A.entry ? A.entry.mesh.split(".")[1] : null;
+      [...sub.options].forEach((o) => o.classList.toggle("warn", o.value === "new" || (cd && !A.importPack && !!cur && o.value === "m:" + cur)));
+      sub.classList.toggle("warn", cd);
+    }
   }
   function __restore(key, leaving) {
     let st = __ST().get(key),
@@ -25455,7 +25463,7 @@ void main() {
         e = !!A.importPack,
         t = e ? ee("charname").value.trim().replace(/[^A-Za-z0-9_]/g, "_") : A.entry.mesh.split(".")[1],
         i = qf(n),
-        job = { mode: e ? "add" : "save", pack_ukx: n, tex_pkg: i, character: t, slots: A.slots.map(Uf), portrait: A.extras.portrait, sleeves: A.sleevesCustom ? A.extras.sleeves : null, scale: A.scale, keep_names: !!A.dupKeep, psk: A.psk.path },
+        job = { mode: e ? "add" : "save", pack_ukx: n, tex_pkg: i, character: t, slots: A.slots.map(Uf), portrait: A.extras.portrait, sleeves: A.sleevesCustom ? A.extras.sleeves : null, scale: A.scale, keep_names: !!A.dupKeep, ...__dupJob(), psk: A.psk.path },
         err = await __runJob("pack_save", job);
       if (err) return err;
       await ra();
@@ -25552,7 +25560,7 @@ void main() {
       e.classList.remove("hidden"),
       ((e.innerHTML =
         '<option value="import">---Add New---</option>' +
-        (A.importPack ? `<option value="new">${Ve(t)}  (new)</option>` : "") +
+        (A.importPack ? `<option value="new" class="warn">${Ve(t)}</option>` : "") +
         (!r && t ? `<option value="cur">${Ve(t)}</option>` : "") +
         o.map((c) => `<option value="m:${Ve(c)}">${Ve(c)}</option>`).join("")),
         (e.value = A.importPack ? "new" : r ? `m:${a}` : "cur"),
@@ -25765,6 +25773,7 @@ void main() {
         sleeves: A.sleevesCustom ? A.extras.sleeves : null,
         scale: A.scale,
         keep_names: !!A.dupKeep,
+        ...__dupJob(),
         psk: A.psk.path,
       };
     Tt(
@@ -25853,6 +25862,8 @@ void main() {
     }
     ((A.entry = null),
       (A.dupKeep = !1),
+      (A.dupLoc = null),
+      (A.dupRef = null),
       (A.importPack = n || null),
       (await bh(e, null)) &&
         (Ne("set_setting", "last", { kind: "file", path: A.psk.path, name: ee("charname").value }), ha(ee("charname").value)));
@@ -25862,7 +25873,7 @@ void main() {
       t = () => {
         ((A.entry = e), ar(), e || fs());
       };
-    ((A.entry = n), (A.importPack = null), (A.dupKeep = !1));
+    ((A.entry = n), (A.importPack = null), (A.dupKeep = !1), (A.dupLoc = null), (A.dupRef = null));
     let i = __preGet(A.pre.open, n.mesh) || (await Ne("open_character", n)),
       s = i.psk;
     if (!s) {
@@ -26070,6 +26081,7 @@ void main() {
     return u.byName.get(String(name).toLowerCase());
   }
   function __texLoc(p) {
+    if (A.dupLoc && A.dupLoc[p]) return Object.assign({ own: !0 }, A.dupLoc[p]);
     let own = __ownTex(),
       g = (A.texGroups || {})[p];
     if (p.startsWith("fmat:")) {
@@ -26916,15 +26928,14 @@ void main() {
     return __dupToPack(src, ch, dst);
   }
   // copies the character (mesh and the textures it uses) into the other pack's unsaved state; nothing is written until that pack is saved
-  async function __dupToPack(src, ch, dst) {
+  async function __dupToPack(src, ch, dst, copyTex) {
     if (A.busy) return;
+    copyTex = copyTex === void 0 ? A.cfg.dup_tex !== !1 : !!copyTex;
     let key = dst.toLowerCase(),
       openKey = __pkKey();
     if ((_l().members.get(dst) || []).some((x) => x.toLowerCase() === ch.toLowerCase())) return __pkFail("Duplicate", `${Ve(dst)} already has ${Ve(ch)}.`);
     if (__ST().has(key) || (openKey && openKey.toLowerCase() === key && __curDirty())) return __pkFail("Duplicate", `${Ve(dst)} has unsaved changes. Save it first.`);
-    let o = __openChar(),
-      prev = o && !A.importPack ? o : null,
-      pend = __curDirty() ? __snap() : null,
+    let pend = __curDirty() ? __snap() : null,
       old = A.psk,
       ent = qv(src, ch) || (await Ne("pack_entry", src, ch));
     if (ent.error) return __pkFail("Duplicate", Ve(ent.error));
@@ -26939,11 +26950,30 @@ void main() {
     (A.tvDirty && A.tvDirty.clear(), (A.tvUtx = null));
     Object.assign(A, { entry: null, importPack: dst, dupKeep: !0, savedSnap: null, renamedPkg: !1 });
     ee("charname").value = ch;
-    (ar(), Xt(), _updDirty(), setTimeout(__tvPackLoad, 0));
+    // where the Texture Viewer shows what the copy uses
+    let own = __ownTex(),
+      loc = {},
+      used = new Set();
+    A.slots.forEach((sl) => (sl.cls === "Shader" ? __slotRefs(sl) : [sl.dds].filter(Boolean)).concat((sl.combiner && [sl.combiner.material2, sl.combiner.mask].filter(Boolean)) || []).forEach((p) => used.add(p)));
+    A.extras.portrait && used.add(A.extras.portrait);
+    A.sleevesCustom && A.extras.sleeves && used.add(A.extras.sleeves);
+    if (copyTex) used.forEach((p) => /^kfgame:/i.test(p) && (loc[p] = { pkg: own.pkg, grp: own.grp }));
+    else
+      A.slots.forEach((sl) => {
+        let r = (sl.ref || "").split(".");
+        (sl.cls === "Shader" || sl.cls === "Combiner") && r.length >= 2 && (loc["mat:" + sl.material] = { pkg: r[0], grp: r.length > 2 ? r.slice(1, -1).join(".") : "", own: !1 });
+      });
+    A.dupLoc = loc;
+    A.dupRef = { copy: copyTex, snap: JSON.stringify(A.slots.map(Uf)), refs: A.slots.map((sl) => sl.ref || null) };
+    (ar(), Xt(), _updDirty(), __tvRender(), setTimeout(__tvPackLoad, 0));
     xt(`Duplicated ${ch} into ${dst} - not saved yet`);
-    if (pend) __restore(pend.key, !0);
-    else if (prev && prev.pack.toLowerCase() !== key) await xl(prev.pack, prev.mesh);
     __markPacks();
+  }
+  // Duplicate without copying textures: the mesh keeps using the materials of the old .utx
+  function __dupJob() {
+    let d = A.dupRef;
+    if (!A.dupKeep || !d || d.copy || !d.refs.length || !d.refs.every(Boolean) || JSON.stringify(A.slots.map(Uf)) !== d.snap) return {};
+    return { ref_finals: d.refs, ref_pkgs: [...new Set(d.refs.map((r) => r.split(".")[0]))] };
   }
   function __pkRun(src, dst, mode, character) {
     if (mode === "duplicate") return __dupFrom(src, dst, character);
@@ -26972,10 +27002,23 @@ void main() {
     if (A.busy) return;
     if (!targets.length) return __pkFail(merge ? "Merge" : "Duplicate", "There is no other character pack to use.");
     if (merge && __pkDirtyOpen(pack, ch)) return __pkFail("Merge", "The open character has unsaved changes. Save it first, so they are not lost.");
+    let dt = A.cfg.dup_tex !== !1;
     Tt(
-      `${merge ? "Merge" : "Duplicate"} ${Ve(ch)}`,
-      `<div>${merge ? `Move ${Ve(ch)} to :` : `Duplicate ${Ve(ch)} to :`}</div><div class="dgrid" style="margin-top:12px;grid-template-columns:minmax(0,1fr)"><select class="kcombo" id="kdPack">${targets.map((p) => `<option value="${Ve(p)}">${Ve(p)}</option>`).join("")}</select></div>`,
-      [{ label: "CANCEL" }, { label: "OK", primary: !0, onClick: () => __pkRun(pack, ee("kdPack").value, mode, ch) }],
+      `${merge ? "Merge" : "Duplicate"} ${Ve(ch)} to :`,
+      `<div style="width:390px;margin:6px auto 0"><select class="kcombo" id="kdPack">${targets.map((p) => `<option value="${Ve(p)}">${Ve(p)}</option>`).join("")}</select></div>${merge ? "" : `<div style="width:390px;margin:14px auto 0;display:flex;align-items:center;gap:12px" data-tip="When ticked, textures used by this character will get duplicated to the target location. If unticked, it still uses texture on the old .utx"><input type="checkbox" id="kdDupTex"${dt ? " checked" : ""}><label for="kdDupTex" class="lbl2">Duplicate texture</label></div>`}`,
+      [
+        { label: "CANCEL" },
+        {
+          label: "OK",
+          primary: !0,
+          onClick: () => {
+            let v = ee("kdPack").value,
+              c = ee("kdDupTex") ? ee("kdDupTex").checked : !0;
+            merge || ((A.cfg.dup_tex = c), Ne("set_setting", "dup_tex", c));
+            merge ? __pkRun(pack, v, mode, ch) : __dupToPack(pack, ch, v, c);
+          },
+        },
+      ],
     );
   }
   function __chRename(pack, ch) {

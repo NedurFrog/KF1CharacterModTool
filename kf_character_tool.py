@@ -75,11 +75,12 @@ class Api:
                 "mask_default": cb.PLACEHOLDER["mask"],
                 "last": kf_paths.load_settings().get("last"),
                 "volume": kf_paths.load_settings().get("volume", 0.2),
+                "dup_tex": kf_paths.load_settings().get("dup_tex", True),
                 "game_refs": {k: v["label"] for k, v in kf_vfs.GAME_REFS.items()}}
 
     def set_setting(self, key, value):
         """Small remembered settings: 'last' (character to reopen), 'volume'."""
-        if key not in ("last", "volume", "fp_favs"):
+        if key not in ("last", "volume", "fp_favs", "dup_tex"):
             return False
         st = kf_paths.load_settings()
         st[key] = value
