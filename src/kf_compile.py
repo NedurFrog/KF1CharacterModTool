@@ -192,9 +192,10 @@ def list_upls(kf_dir, own_package=None):
         orig = _player_fields(original).get("portrait") if original else None
         out.append({"file": f, "default": d.get("defaultname", os.path.splitext(f)[0]), "portrait": d.get("portrait"),
                     "orig_portrait": orig or d.get("portrait"),
-                    "species": d.get("species"), "mesh": d.get("mesh"), "sex": d.get("sex", ""),
+                    "species": d.get("species"), "mesh": d.get("mesh"), "body": d.get("bodyskin"), "sex": d.get("sex", ""),
                     "taken_by": sp_pkg and d.get("species").split(".")[0] if taken else None,
-                    "ours": sp_pkg == (own_package or "").lower(), "modified": bool(original)})
+                    "ours": sp_pkg == (own_package or "").lower(), "modified": bool(original),
+                    "sp_only": bool(sp_pkg and (sp_pkg.endswith("modsp") or (sp_pkg in custom and has_records(custom[sp_pkg]))))})
     return out
 
 
@@ -323,7 +324,23 @@ def _class_defaults(kf_dir, pkg, cls, want, depth=0):
         seen.add(target)
         c, sup, name, size, off = exps[target]
         d = b[off:off + size]
-        for p in range(len(d)):
+        rows = []
+        if size <= 16384:                  # the real defaultproperties block, not the first byte run that looks like a tag
+            try:
+                rows = _default_props(b, names, imps, exps, d, pkg)
+            except Exception:  # noqa: BLE001
+                rows = []
+        for row in rows:
+            m = re.match(r"\s*(\w+)(?:\((\d+)\))?=(.*)$", row)
+            if not m or m.group(1) not in want or m.group(1) in out:
+                continue
+            v = m.group(3)
+            ref = re.match(r"(\w+)'([\w.]+)'$", v)
+            if ref and ref.group(1) != "Object":
+                out[m.group(1)] = ref.group(2)
+            elif v.startswith('"') and v.endswith('"'):
+                out[m.group(1)] = v[1:-1].replace('\\"', '"')
+        for p in range(len(d)) if not rows else ():
             rr = _Reader(d, p)
             try:
                 n = rr.ci()
@@ -438,7 +455,7 @@ def upl_info(kf_dir, upl):
     }
 
 
-def restore_upl(kf_dir, upl):
+def restore_upl(kf_dir, upl, keep_mod=True):
     """Back to the game's character: the commented-out original line becomes the only Player= line."""
     path = os.path.join(kf_dir, "System", upl)
     lines = open(path, encoding="latin-1").read().splitlines()
@@ -448,7 +465,24 @@ def restore_upl(kf_dir, upl):
     active = next((l.strip() for l in lines if l.strip().lower().startswith("player=(")), None)
     with open(path, "w", encoding="latin-1", newline="\r\n") as fh:
         # the mod's line stays as /ModPlayer=: the character remains in the list and Undo can put it back
-        fh.write("[Public]\n" + original + "\n" + ("/Mod" + active + "\n" if active else ""))
+        fh.write("[Public]\n" + original + "\n" + ("/Mod" + active + "\n" if active and keep_mod else ""))
+
+
+def forget_modplayer(kf_dir, share, removed, log):
+    """A character taken out of a collection is gone for good: no .upl keeps a remembered /ModPlayer= line of it."""
+    system = os.path.join(kf_dir, "System")
+    pats = [(share + sfx + "." + ch + "Species").lower() for ch in removed for sfx in ("", "SP")]
+    for f in os.listdir(system):
+        if not f.lower().endswith(".upl"):
+            continue
+        p = os.path.join(system, f)
+        lines = open(p, encoding="latin-1").read().splitlines()
+        keep = [l for l in lines if not (l.strip().lower().startswith("/modplayer=(")
+                                         and any(("species=" + x) in l.lower().replace('"', "").replace(" ", "") for x in pats))]
+        if len(keep) != len(lines):
+            with open(p, "w", encoding="latin-1", newline="\r\n") as fh:
+                fh.write("\n".join(keep) + "\n")
+            log("  %s: forgot the removed character" % f)
 
 
 def reapply_upl(kf_dir, upl):
@@ -633,23 +667,33 @@ def _default_props(b, names, imps, exps, d, pkg):
             if len(out) > 400 or r.p > len(d):
                 return None
 
-    best = None
+    cands = []
     for p in range(len(d)):
         try:
             c = chain(p)
         except Exception:  # noqa: BLE001
             continue
-        if c and (best is None or len(c) > len(best)):
-            best = c
-    best = list(best or [])
+        if c:
+            cands.append(c)
     # the longest run can start in the class header's bytes: those fake tags carry the name of a package or
-    # object (Core, Lighting ...) or a string full of control characters - drop them from the front
+    # object (Core, Lighting ...), a string full of control characters, or an object of this package itself
+    # (a local variable such as PRE: never a default value) - drop them from the front
     objnames = {n.lower() for _c, _o, n in imps} | {e[2].lower() for e in exps}
     objnames.add(pkg.lower())
     junk = lambda e: (e[0].lower() in objnames or e[2] == '""' or ".ScriptText'" in e[2] or re.fullmatch(r"-?[\d.e+-]+|True|False", e[2])
-                      or (e[2].startswith('"') and re.search(r"[^\x20-\x7e\t]", e[2])))
-    while best and junk(best[0]):          # (a real block starts with an object / string property)
-        best.pop(0)
+                      or e[2].startswith("Object'") or (e[2].startswith('"') and re.search(r"[^\x20-\x7e\t]", e[2])))
+
+    def stripped(c):
+        c = list(c)
+        while c and junk(c[0]):            # (a real block starts with an object / string property)
+            c.pop(0)
+        return c
+    # a fake tag in front can also swallow the real first tag (SupportSound(0), BreathingSound ...): the run that
+    # starts right on a real tag is preferred to a longer one that only lines up after a fake start
+    good = [c for c in cands if not junk(c[0])]
+    best = max(good, key=len) if good else []
+    longest = stripped(max(cands, key=len)) if cands else []
+    best = list(longest if len(longest) > len(best) else best)
     if len(best) == 1 and not best[0][2].startswith(("\"", "Class'")) and "'" not in best[0][2]:
         return []                                  # one lone number: noise, not a real block
     arrays = {n for n, i, _v in best if i}         # the first element of an array carries no index
@@ -714,26 +758,65 @@ def shared_sources(kf_dir, share):
             has_record = any(re.search(r"extends\s+PlayerRecordClass", t, re.I) for t in dec.values())
         # a PlayerRecordClass is what makes a mod graylisted: a package that holds one is the Server Perks one
         sides[pkg] = "sp" if has_record else "client"
+    if sides.get(share) == "sp" and sides.get(share + "SP") == "sp":
+        sides[share] = "client"                  # the author kept records in both: <Pkg> is still the client-sided one
     return out, from_u, sides
 
 
 class scratch_sources:
-    """The <Pkg> (+ <Pkg>_bak) source folders a compile creates in the game folder are only working files: when the
-    compile is over - done or failed - the ones it made are deleted. A folder that was already there (the
-    modder's own sources) is never touched by this."""
+    """The <Pkg> / <Pkg>_bak source folders a compile uses in the game folder are only working files. When the
+    compile is over - done or failed - the ones it made are deleted, and a folder that was already there (the
+    modder's own sources) is put back exactly as it was."""
     def __init__(self, kf_dir, pkgs, log=None):
         self.kf, self.log = kf_dir, log
-        self.new = [os.path.join(kf_dir, p + sfx) for p in pkgs for sfx in ("", "_bak")
-                    if not os.path.isdir(os.path.join(kf_dir, p + sfx))]
+        self.new, self.kept = [], []
+        for p in pkgs:
+            root, bak = os.path.join(kf_dir, p), os.path.join(kf_dir, p + "_bak")
+            if os.path.isdir(root):
+                if not os.path.isdir(bak):
+                    self.kept.append((root, bak))      # write_sources makes <Pkg>_bak from it
+            else:
+                self.new.append(root)
+                if not os.path.isdir(bak):
+                    self.new.append(bak)
 
     def __enter__(self):
         return self
 
     def __exit__(self, *exc):
+        for root, bak in self.kept:
+            if os.path.isdir(bak):                     # the original, saved before the sources were rewritten
+                shutil.rmtree(root, ignore_errors=True)
+                os.replace(bak, root)
         for d in self.new:
             if os.path.isdir(d):
-                shutil.rmtree(d, ignore_errors=True)       # not the Recycle Bin: they are only working files
+                shutil.rmtree(d, ignore_errors=True)   # not the Recycle Bin: they are only working files
         return False
+
+
+def name_taken(kf_dir, name, own_ext=None):
+    """Which file already uses <name> as a package name (one name per package for the whole game), or None.
+    own_ext: the extension of the file being renamed - that kind of file is the caller's own check."""
+    if name.lower() in cm.STOCK_PACKAGES:
+        return "%s is a stock Killing Floor package name" % name
+    for folder, ext in (("System", ".u"), ("Animations", ".ukx"), ("Textures", ".utx"), ("Sounds", ".uax"),
+                        ("StaticMeshes", ".usx")):
+        if ext != own_ext and os.path.isfile(os.path.join(kf_dir, folder, name + ext)):
+            return "%s\\%s%s already uses that name" % (folder, name, ext)
+    return None
+
+
+def name_clash(kf_dir, pkg):
+    """Why a NEW script package can't be called <pkg> (None when it can): a stock package, or another file type
+    with the same package name (UnrealEd keeps one name per package)."""
+    if pkg.lower() in cm.STOCK_PACKAGES:
+        return "%s is a stock Killing Floor package" % pkg
+    if os.path.isfile(os.path.join(kf_dir, "System", pkg + ".u")):
+        return None                                    # an update of a package that is already there
+    for folder, ext in (("Animations", ".ukx"), ("Textures", ".utx"), ("Sounds", ".uax"), ("StaticMeshes", ".usx")):
+        if os.path.isfile(os.path.join(kf_dir, folder, pkg + ext)):
+            return "%s\\%s%s already uses that name" % (folder, pkg, ext)
+    return None
 
 
 def check_sound_refs(kf_dir, pkgs):
@@ -809,6 +892,14 @@ def write_sources(kf_dir, job, log):
             shutil.move(root, bak)
             log("  old %s source moved to %s_bak" % (pkg, pkg))
         os.makedirs(cls_dir)
+    if share and not sp:                    # the pack's own client-side record of this character: the record now lives in
+        old = os.path.join(cls_dir, name + ".uc")           # the Server Perks package, a second one would list it twice
+        try:
+            if os.path.isfile(old) and "playerrecordclass" in open(old, encoding="latin-1").read().lower():
+                os.remove(old)
+                log("  old client-side record %s.uc replaced by the new one" % name)
+        except OSError:
+            pass
     files = {
         name + "Species.uc": _species_uc(name + "Species", pkg, job.get("species_parent") or "CivilianSpecies",
                                          job.get("sleeves"), job.get("female"), bool(job["voice"])),
@@ -860,7 +951,7 @@ def compile_package(kf_dir, pkg, log):
                 continue
         kept.append(l)
     u = os.path.join(system, pkg + ".u")
-    old_guid = kf_guid.read_guid(u)
+    ucc = cm.ucc_command(system)             # no UCC.exe: stop now, before anything is touched
     if os.path.exists(u):
         shutil.copy2(u, u + ".bak")
         os.chmod(u, 0o666)                   # Windows refuses to delete read-only files
@@ -869,9 +960,9 @@ def compile_package(kf_dir, pkg, log):
         with open(ini, "wb") as fh:
             fh.write(nl.join(kept).encode(enc))
         log("  running UCC make ...")
-        out = cm.run_ucc(cm.ucc_command(system), system)
-    except cm.Cancelled:
-        if os.path.exists(u + ".bak"):       # stopped: the old package comes back
+        out = cm.run_ucc(ucc, system)
+    except BaseException:
+        if os.path.exists(u + ".bak"):       # stopped or failed: the old package comes back
             shutil.copy(u + ".bak", u); os.remove(u + ".bak")
         raise
     finally:
@@ -888,7 +979,6 @@ def compile_package(kf_dir, pkg, log):
         raise RuntimeError("%s.u was not created - see the Log / System\\UCC.log" % pkg)
     if os.path.exists(u + ".bak"):
         os.remove(u + ".bak")
-    kf_guid.restore_file(u, old_guid, log)       # recompiled over an old package: same GUID as before
     log("  wrote %s (%d bytes)" % (u, os.path.getsize(u)))
     return u
 
@@ -919,7 +1009,8 @@ def base_name(entry):
     """Package base for a listed character: PerlicaMod / PerlicaModSP -> Perlica; a pack -> the character."""
     pkg = (entry.get("species") or "").split(".")[0]
     m = re.match(r"^(.+?)Mod(SP)?$", pkg)
-    return m.group(1) if m else re.sub(r"[^A-Za-z0-9_]", "_", entry.get("name") or entry.get("label") or "Character")
+    # a character of someone else's pack: its record's own name (Aya), not a name made from its mesh path
+    return m.group(1) if m else re.sub(r"[^A-Za-z0-9_]", "_", entry.get("record") or entry.get("name") or entry.get("label") or "Character")
 
 
 def package_species(kf_dir, pkg):
@@ -933,6 +1024,16 @@ def package_species(kf_dir, pkg):
         return []
     return sorted({e[1] for e in exps if e[0] == "Class" and e[1].lower().endswith("species")}) or \
         sorted({e[1] for e in exps if e[1].lower().endswith("species")})
+
+
+def _class_text(data, cls):
+    """The script text of ONE class inside a compiled package's bytes (a shared package holds many records, each
+    with its own PRE.Sex / PRE.TextName)."""
+    heads = [(m.start(), m.group(1)) for m in re.finditer(rb"class\s+(\w+)\s+extends", data)]
+    for k, (pos, nm) in enumerate(heads):
+        if nm.lower() == (cls or "").encode("latin-1", "replace").lower():
+            return data[pos:heads[k + 1][0] if k + 1 < len(heads) else len(data)]
+    return b""
 
 
 def mod_info(kf_dir, entry):
@@ -958,21 +1059,21 @@ def mod_info(kf_dir, entry):
     # the record's own script says it: PRE.Sex = "F"
     rec = _u_path(kf_dir, pkg) if pkg else None
     if rec and entry.get("record"):
-        m = re.search(rb'PRE\.Sex\s*=\s*"(\w)', open(rec, "rb").read())
+        m = re.search(rb'PRE\.Sex\s*=\s*"(\w)', _class_text(open(rec, "rb").read(), entry["record"]))
         if m:
             female = m.group(1).upper() == b"F"
             sex_known = True
     bio = entry.get("bio") or ""
     sp_u = _u_path(kf_dir, name + "ModSP")
     if not bio and sp_u:                       # the Server Perks record keeps the biography
-        m = re.search(rb'PRE\.TextName\s*=\s*"((?:[^"\\]|\\.)*)"', open(sp_u, "rb").read())
+        m = re.search(rb'PRE\.TextName\s*=\s*"((?:[^"\\]|\\.)*)"', _class_text(open(sp_u, "rb").read(), name))
         if m:
             raw = m.group(1).replace(b'\\"', b'"').replace(b"\\\\", b"\\")
             try:
                 bio = raw.decode("utf-8")
             except UnicodeDecodeError:
                 bio = raw.decode("latin-1")
-        m = re.search(rb'PRE\.Sex\s*=\s*"(\w)', open(sp_u, "rb").read())
+        m = re.search(rb'PRE\.Sex\s*=\s*"(\w)', _class_text(open(sp_u, "rb").read(), name))
         if m:
             female = m.group(1).upper() == b"F"
             sex_known = True
@@ -1041,6 +1142,7 @@ def compile_packages(kf_dir, pkgs, log):
                     and not os.path.isdir(os.path.join(kf_dir, p, "Classes"))):
                 continue
         kept.append(l)
+    ucc = cm.ucc_command(system)             # no UCC.exe: stop now, before anything is touched
     backups = {}
     for p in pkgs:
         u = os.path.join(system, p + ".u")
@@ -1052,9 +1154,9 @@ def compile_packages(kf_dir, pkgs, log):
         with open(ini, "wb") as fh:
             fh.write(nl.join(kept).encode(enc))
         log("  running UCC make ...")
-        out = cm.run_ucc(cm.ucc_command(system), system)
-    except cm.Cancelled:
-        for bu, data in backups.items():       # stopped: the old packages come back
+        out = cm.run_ucc(ucc, system)
+    except BaseException:
+        for bu, data in backups.items():       # stopped or failed: the old packages come back
             if not os.path.exists(bu):
                 open(bu, "wb").write(data)
         raise
@@ -1074,14 +1176,23 @@ def compile_packages(kf_dir, pkgs, log):
         raise RuntimeError("%s not created - see the Log / System\\UCC.log" % ", ".join(p + ".u" for p in missing))
     for p in pkgs:
         u = os.path.join(system, p + ".u")
-        if u in backups:
-            kf_guid.restore_file(u, kf_guid.guid_of(backups[u]), log)   # same GUID as the package it replaces
         log("  wrote System\\%s.u (%d bytes)" % (p, os.path.getsize(u)))
 
 
 def create_mod(kf_dir, job, log):
     """Both packages from one character: <Name>Mod (Species, SoundGroup, VoicePack) and
     <Name>ModSP (the same plus the PlayerRecordClass). .upl lines that use <Name>Mod are kept in step."""
+    base0 = job.get("package") or job["name"] + "Mod"
+    for p in (base0, base0 + "SP" if job.get("package") else job["name"] + "ModSP"):
+        why = name_clash(kf_dir, p)
+        if why:
+            raise RuntimeError("Can not use this name: " + why)
+    own = [job["name"] + "Mod"] if job.get("package") and _u_path(kf_dir, job["name"] + "Mod") else []
+    with scratch_sources(kf_dir, [base0, base0 + "SP" if job.get("package") else job["name"] + "ModSP"] + own, log):
+        _create_mod(kf_dir, job, log)
+
+
+def _create_mod(kf_dir, job, log):
     name = job["name"]
     share = job.get("package")
     if share:
@@ -1095,20 +1206,35 @@ def create_mod(kf_dir, job, log):
                                % (share, share, ", ".join(lost), share))
     base = share or name + "Mod"
     pkgs = [base, base + "SP" if share else name + "ModSP"]
-    with scratch_sources(kf_dir, pkgs, log):
-        for mode in ("client", "serverperks"):
-            write_sources(kf_dir, dict(job, mode=mode), log)
+    for mode in ("client", "serverperks"):
+        write_sources(kf_dir, dict(job, mode=mode), log)
+    bad = check_sound_refs(kf_dir, pkgs)
+    if bad:
+        raise _sound_refs_error(bad)
+    own = name + "Mod"
+    if share and _u_path(kf_dir, own):
+        # this pack member also has a client-sided version of its own (made when it was assigned): keep it in step
+        write_sources(kf_dir, dict(job, mode="client", package=None), log)
+        pkgs = pkgs + [own]
         bad = check_sound_refs(kf_dir, pkgs)
         if bad:
             raise _sound_refs_error(bad)
-        compile_packages(kf_dir, pkgs, log)
-    for u in list_upls(kf_dir, base):
-        if u["ours"]:
+    compile_packages(kf_dir, pkgs, log)
+    for u in list_upls(kf_dir, base):          # only the slots that already use THIS character
+        mine = (u.get("species") or "").lower().endswith("." + name.lower() + "species") or (
+            # a slot given this character through the pack's shared species: the same mesh and skin
+            (u.get("mesh") or "").lower().split(".")[-1] == (job.get("mesh_ref") or "-").lower().split(".")[-1]
+            and (u.get("body") or "").lower() == ((job.get("skins") or ["-"])[0] or "-").lower())
+        if u["ours"] and mine:
             write_upl(kf_dir, u["file"], assign_fields(job, base + ".%sSpecies" % name), log)
 
 
 def create_collection(kf_dir, share, jobs, log, removed=()):
     """Several characters into one <Share>.u (+ <Share>SP.u): all their sources are written, then one compile."""
+    for p in (share, share + "SP"):
+        why = name_clash(kf_dir, p)
+        if why:
+            raise RuntimeError("Can not use this name: " + why)
     with scratch_sources(kf_dir, [share, share + "SP"], log):
         _create_collection(kf_dir, share, jobs, log, removed)
 
@@ -1144,6 +1270,8 @@ def _create_collection(kf_dir, share, jobs, log, removed=()):
         for u in list_upls(kf_dir, share):
             if u["ours"] and (u.get("species") or "").endswith("." + j["name"] + "Species"):
                 write_upl(kf_dir, u["file"], assign_fields(j, share + ".%sSpecies" % j["name"]), log)
+    if removed:
+        forget_modplayer(kf_dir, share, removed, log)
 
 
 def assign_fields(job, species):
@@ -1163,17 +1291,45 @@ def client_species(kf_dir, species):
     return species
 
 
+_REC_MEM = {}
+
+
+def has_records(path):
+    """True when a compiled package holds a PlayerRecordClass (Server Perks character records)."""
+    try:
+        k = (path, os.path.getmtime(path), os.path.getsize(path))
+    except OSError:
+        return False
+    if k not in _REC_MEM:
+        _REC_MEM[k] = bool(re.search(rb"extends\s+PlayerRecordClass", open(path, "rb").read()))
+    return _REC_MEM[k]
+
+
+def sp_only(kf_dir, species):
+    """The character's species lives in a package with Server Perks records and no client-sided counterpart:
+    assigned to a slot like that, the game's perk progression is switched off."""
+    if "." not in (species or ""):
+        return False
+    pkg = client_species(kf_dir, species).split(".")[0]
+    if pkg.lower().endswith("modsp"):
+        return True
+    u = _u_path(kf_dir, pkg)
+    return bool(u and pkg.lower() not in cm.STOCK_PACKAGES and has_records(u))
+
+
 class NeedsClient(Exception):
     """Only the Server Perks package exists; the client-sided one (<Name>Mod) must be made first."""
 
 
-def assign(kf_dir, upl, entry, log):
+def assign(kf_dir, upl, entry, log, mode="sp"):
+    """mode "sp": assign as it is (a Server Perks package keeps perks off); "client": make a client-sided
+    package first (NeedsClient) when only a Server Perks one exists."""
     species = entry.get("species") or ""
     if "." not in species:
         raise RuntimeError("This character has no species class")
     sp = client_species(kf_dir, species)
-    if sp.split(".")[0].lower().endswith("modsp"):
-        raise NeedsClient(sp.split(".")[0][:-5])        # XModSP -> X
+    if mode == "client" and sp_only(kf_dir, species):
+        raise NeedsClient(sp.split(".")[0][:-2] if sp.split(".")[0].lower().endswith("modsp") else base_name(entry))
     f = {"Mesh": entry["mesh"], "species": sp, "BodySkin": entry.get("body") or "",
          "FaceSkin": entry.get("face") or entry.get("body") or ""}
     if entry.get("portrait"):

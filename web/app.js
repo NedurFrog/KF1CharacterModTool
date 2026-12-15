@@ -1201,8 +1201,19 @@
     if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(share)) return;
     let r = await Ye.api("compile_sources", share),
       folders = r.folders || {},
-      side = Object.values(r.sides || {}).includes("client") ? "client" : "sp",
+      clientPkg = share,
       files = [];
+    // a pack member that got its own client-sided package (<Name>Mod): that is its Client side
+    if (t && t.package && t.client && t.name && t.name + "Mod" !== share) {
+      let c = await Ye.api("compile_sources", t.name + "Mod");
+      if (Object.keys(c.folders || {}).length) {
+        r.sides = r.sides || {};
+        for (let d of Object.keys(folders)) if (r.sides[d] === "client") (delete folders[d], delete r.sides[d]);
+        for (let [d, l] of Object.entries(c.folders)) if ((c.sides || {})[d] === "client") ((folders[d] = l), (r.sides[d] = "client"));
+        clientPkg = t.name + "Mod";
+      }
+    }
+    let side = Object.values(r.sides || {}).includes("client") ? "client" : "sp";
     if (!Object.keys(folders).length) return Ye.kfDialog("Sources", `<div>${dn(share)} has no source files and no compiled .u yet.</div>`, Jn);
     let fill = () => {
       files = [];
@@ -1210,7 +1221,7 @@
       De("srcSel").innerHTML = files.length ? files.map(([d, f], i) => `<option value="${i}">${dn(f)}</option>`).join("") : "";
       De("srcTxt").textContent = files.length ? "" : "No source files here.";
       document.querySelectorAll("#srcTabs button").forEach((b) => b.classList.toggle("on", b.dataset.s === side));
-      De("srcInfo").textContent = side === "client" ? `System\\${share}.u` : `System\\${share}SP.u`;
+      De("srcInfo").textContent = side === "client" ? `System\\${clientPkg}.u` : `System\\${share}SP.u`;
       files.length && ((De("srcSel").selectedIndex = 0), show());
     },
       show = async () => {
@@ -1348,7 +1359,7 @@
             let tick = setInterval(async () => {
               let o = await Ye.api("poll");
               if ((o.lines.forEach((l) => Ye.log(l)), !o.running)) {
-                if ((clearInterval(tick), !o.ok)) return Ye.kfDialog("Compile failed", '<div class="small">See the Log tab for what UCC said.</div>', Jn);
+                if ((clearInterval(tick), !o.ok)) return o.no_ucc || Ye.kfDialog("Compile failed", '<div class="small">See the Log tab for what UCC said.</div>', Jn);
                 await ua();
                 Ye.kfDialog(
                   `${name} ${existing ? "updated" : "created"}`,
@@ -1646,6 +1657,7 @@
         cFillMesh(),
         (De("cUax").value = ""),
         (ne.editPackage = ""),
+        (ne.editChar = ""),
         cFillGrp(),
         (De("bio").value = ""),
         (ne.female = !1),
@@ -1661,8 +1673,10 @@
         (t.uax && [...De("cUax").options].some((i) => i.value === t.uax) && ((De("cUax").value = t.uax), await cFillGrp(), [...De("cVgrp").options].some((i) => i.value === (t.voice_group || "")) && (De("cVgrp").value = t.voice_group || "")),
           De("cUaxLbl").classList.toggle("miss", !!t.voice_missing),
           (ne.editPackage = t.package || ""),
+          (ne.editChar = t.package ? t.name : ""),     // a pack member is edited under its own name, not the mesh's
           (ne.female = !!t.female),
           t.bio && (De("bio").value = t.bio));
+        ne.editName = ne.editChar || da();        // the package name this character is edited under
         ne.editSnap = __editSnap();               // what the dialog held when it opened: saving it unchanged is a cancel
       }
       gs();
@@ -1673,12 +1687,12 @@
   }
   var __editSnap = () =>
     JSON.stringify([da(), De("cPack").value, De("cMesh").value, De("cUax").value, De("cVgrp").value, De("bio").value, !!ne.female]);
-  function Qh(n, e, t, i, __pend) {
+  function Qh(n, e, t, i, __pend, __bad) {
     let s = document.createElement("div");
     s.className = "utile" + (t ? " sel" : "");
     let r = ne.thumbs.get(e);
     return (
-      (s.innerHTML = `<div class="ph">${r ? `<img src="${r}" alt="">` : ""}</div><div class="un${i ? " mod" : ""}${__pend ? " pend" : ""}">${dn(n)}</div>`),
+      (s.innerHTML = `<div class="ph">${r ? `<img src="${r}" alt="">` : ""}</div><div class="un${i ? " mod" : ""}${__pend ? " pend" : ""}${__bad ? " bad" : ""}">${dn(n)}</div>`),
       (s.dataset.p = e || ""),
       s
     );
@@ -1734,7 +1748,7 @@
     let t = De("cPick");
     ((t.innerHTML = ""),
       ne.upls.forEach((i) => {
-        let s = Qh(i.default, i.portrait, ne.upl === i.file, !!(i.taken_by || i.ours), __isPending(i));
+        let s = Qh(i.default, i.portrait, ne.upl === i.file, !!(i.taken_by || i.ours), __isPending(i), !!(i.sp_only && (i.taken_by || i.ours)));
         ((s.title = i.default),
           (s.dataset.f = i.file),
           (s.onclick = () => {
@@ -1969,7 +1983,7 @@
   }
   async function Mp() {
     let n = Dl(),
-      e = da();
+      e = ne.pkgMode === "edit" && ne.editChar ? ne.editChar : da();
     if (!n) return Ye.kfDialog("No character", "<div>There is no custom character mesh in your Animations folder.</div>", Jn);
     if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(e))
       return Ye.kfDialog("Package name", "<div>Use letters, digits and _ only, starting with a letter.</div>", Jn);
@@ -1988,7 +2002,7 @@
           let o = await Ye.api("poll");
           if ((o.lines.forEach((l) => Ye.log(l)), !o.running)) {
             if ((clearInterval(a), (De("cCreate").disabled = !1), !o.ok))
-              return Ye.kfDialog("Compile failed", '<div class="small">See the Log tab for what UCC said.</div>', Jn);
+              return o.no_ucc || Ye.kfDialog("Compile failed", '<div class="small">See the Log tab for what UCC said.</div>', Jn);
             (await ua(e),
               Ye.kfDialog(
                 `${e} ${t ? "updated" : "created"}`,
@@ -1999,7 +2013,7 @@
           }
         }, 400);
       };
-    if (ne.pkgMode === "edit" || !t || share) return i();
+    if ((ne.pkgMode === "edit" && e === ne.editName) || !t || share) return i();   // a changed mesh = another package name: ask first
     Ye.kfDialog(
       `Create ${e}?`,
       `<div class="cpk"><span>Client-sided</span><span>:</span><span>${dn(e)}Mod.u</span>
@@ -2025,15 +2039,23 @@
           return finish();
         }
         // a character of a collection: it leaves the collection, the others are rebuilt without it
-        for (let u of assigned) await Ye.api("compile_restore", u.file);
-        let r = await Ye.api("compile_collection", coll.name, coll.members.filter((m) => m !== n), [n]);
+        let rest = coll.members.filter((m) => m !== n);
+        if (!rest.length) {                                   // the last one: nothing to rebuild
+          for (let u of assigned) await Ye.api("compile_restore", u.file);
+          let t = await Ye.api("compile_delete", n, !1);
+          if ((Ye.log(`=== DELETE ${e} ===`), (t.lines || []).forEach((i) => Ye.log(i)), t.error))
+            return Ye.kfDialog("Cannot delete", `<div class="e">${dn(t.error)}</div>`, Jn);
+          return finish();
+        }
+        let r = await Ye.api("compile_collection", coll.name, rest, [n]);   // slots go back only once this compiled
         if (r.error) return (await ua(), Ye.kfDialog("Cannot delete", `<div class="e">${dn(r.error)}</div>`, Jn));
         Ye.log(`=== REMOVE ${e} from collection ${coll.name} ===`);
         let tick = setInterval(async () => {
           let o = await Ye.api("poll");
           if ((o.lines.forEach((l) => Ye.log(l)), !o.running)) {
             clearInterval(tick);
-            if (!o.ok) return (await ua(), Ye.kfDialog("Compile failed", '<div class="small">See the Log tab for what UCC said.</div>', Jn));
+            if (!o.ok) return (await ua(), o.no_ucc || Ye.kfDialog("Compile failed", '<div class="small">See the Log tab for what UCC said.</div>', Jn));
+            for (let u of assigned) await Ye.api("compile_restore", u.file, !0);
             finish();
           }
         }, 400);
@@ -2048,8 +2070,8 @@
     );
   }
   // runs one change on disk: a mod on the slot (compiles when its species package needs it), or back to the game's own
-  async function __doAssign(file, e, mode) {
-    let t = e ? await Ye.api("compile_assign", file, e) : await Ye.api(mode === "reapply" ? "compile_reapply" : "compile_restore", file);
+  async function __doAssign(file, e, mode, spmode) {
+    let t = e ? await Ye.api("compile_assign", file, e, spmode || "sp") : await Ye.api(mode === "reapply" ? "compile_reapply" : "compile_restore", file);
     if (t.error) return { error: t.error };
     if (t.started) {
       Ye.log(`=== SAVE ${file}: compiling ${t.package} ===`);
@@ -2072,10 +2094,19 @@
     if (!n || ne.slot === void 0) return;
     let e = ne.slot,
       from = Ul(n),
-      done = window.__saving ? window.__saving() : () => {},
+      spmode = "sp";
+    // only a Server Perks package: perk progression would be off. Cancel still assigns it (the slot name turns red)
+    if (e && (await Ye.api("compile_sp_check", e)).sp_only)
+      spmode = await new Promise((res) =>
+        Ye.kfDialog("Server Perks only", "<div>Assigning character with only server-perk package will disable perk progression, do you want to create a client-sided version?</div>", [
+          { label: "Cancel", onClick: () => res("sp") },
+          { label: "Confirm", primary: !0, onClick: () => res("client") },
+        ]),
+      );
+    let done = window.__saving ? window.__saving() : () => {},
       r;
     try {
-      r = await __doAssign(n.file, e);
+      r = await __doAssign(n.file, e, void 0, spmode);
     } finally {
       done();
     }
@@ -24123,10 +24154,16 @@ void main() {
       setTimeout(() => n(window.pywebview && window.pywebview.api ? "pywebview" : "http"), 1500));
   });
   async function Ne(n, ...e) {
-    if ((await fv) === "pywebview") return window.pywebview.api[n](...e);
-    let i = await fetch("/api/" + n, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(e) });
-    if (!i.ok) throw new Error(await i.text());
-    return i.json();
+    let r;
+    if ((await fv) === "pywebview") r = await window.pywebview.api[n](...e);
+    else {
+      let i = await fetch("/api/" + n, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(e) });
+      if (!i.ok) throw new Error(await i.text());
+      r = await i.json();
+    }
+    // a job that failed because UCC.exe (Killing Floor SDK) is missing: tell the user once
+    if (n === "poll" && r && r.no_ucc && Le) Le.kfDialog("ERROR", '<div class="e">Save failed, you need to have Killing Floor SDK installed to do this.</div>', [{ label: "OK", primary: !0 }]);
+    return r;
   }
   var Rn = (n) => {
       let e = atob(n),

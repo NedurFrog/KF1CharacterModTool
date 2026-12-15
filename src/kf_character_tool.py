@@ -144,8 +144,8 @@ class Api:
             if kf_paths.is_kf_dir(cm.KF_DIR):
                 for item in kf_defaults.official_sleeves(cm.KF_DIR):
                     ref = item["ref"]
-                    dds = kf_vfs.game(ref) if kf_vfs.exists(kf_vfs.game(ref)) else None
-                    out.append({"ref": ref, "dds": dds, "label": item["label"], "chars": item["chars"]})
+                    out.append({"ref": ref, "dds": kf_vfs.game(ref),     # the texture is loaded only when it is shown
+                                "label": item["label"], "chars": item["chars"]})
             self._off_sleeves, self._off_sleeves_dir = out, cm.KF_DIR
         return self._off_sleeves
 
@@ -759,6 +759,10 @@ class Api:
         if self._is_official_voice(old):
             return {"error": "Official voicepacks can not be edit and saved as it might make the game unstable."}
         po, pn = os.path.join(folder, os.path.basename(old or "")), os.path.join(folder, new)
+        if os.path.splitext(old or "")[0].lower() != new[:-4].lower():
+            why = kf_compile.name_taken(cm.KF_DIR or "", new[:-4], ".uax")
+            if why:
+                return {"error": "Can not use this name: " + why}
         if not os.path.isfile(po):
             return {"error": "%s is not in your Sounds folder." % old}
         if os.path.exists(pn) and os.path.normcase(po) != os.path.normcase(pn):
@@ -832,7 +836,7 @@ class Api:
 
     def voice_build(self, name, groups, fname=None, objects=None, names=None):
         """Writes KF_<name>Voice.uax - or `fname` (a .uax in Sounds) when saving the one being edited."""
-        if fname and self._is_official_voice(fname):
+        if (fname or (name and re.match(r"^[A-Za-z]\w*$", name))) and self._is_official_voice(fname or "KF_%sVoice.uax" % name):
             return {"error": "Official voicepacks can not be edit and saved as it might make the game unstable."}
         if fname and fname.lower().endswith(".ukx"):
             return {"error": "The voice lines inside %s can be listened to but not saved back. "
@@ -1441,6 +1445,10 @@ class Api:
         if old_pkg == new_pkg:
             return {"ok": True, "old": old_pkg, "new": new_pkg}
         if old_pkg.lower() != new_pkg.lower():
+            why = kf_compile.name_taken(kf, new_pkg, ".ukx")
+            if why:
+                return {"error": "Can not use this name: " + why}
+        if old_pkg.lower() != new_pkg.lower():
             existing = {f.lower() for f in os.listdir(anim)} if os.path.isdir(anim) else set()
             if (new_pkg + ".ukx").lower() in existing:
                 return {"error": "%s.ukx already exists in your Animations folder." % new_pkg}
@@ -1981,11 +1989,19 @@ class Api:
             return {"error": str(e), "lines": lines}
         return {"ok": True, "lines": lines}
 
-    def compile_assign(self, upl, entry):
+    def compile_sp_check(self, entry):
+        """True when assigning this character would use a Server Perks-only package (perks would be off)."""
+        try:
+            return {"sp_only": kf_compile.sp_only(cm.KF_DIR, entry.get("species") or "")}
+        except Exception as e:  # noqa: BLE001
+            return {"error": str(e)}
+
+    def compile_assign(self, upl, entry, mode="sp"):
+        """mode "sp": assign as it is; "client": make a client-sided version first when only a Server Perks one exists."""
         lines = []
         upl = os.path.basename(upl)
         try:
-            kf_compile.assign(cm.KF_DIR, upl, entry, lines.append)
+            kf_compile.assign(cm.KF_DIR, upl, entry, lines.append, mode)
         except kf_compile.NeedsClient as need:
             return self._client_then_assign(str(need), upl, entry)
         except Exception as e:  # noqa: BLE001
@@ -2192,6 +2208,14 @@ class Api:
         threading.Thread(target=work, daemon=True).start()
         return {"started": True}
 
+    def _mesh_ref(self, job):
+        """The mesh's real path (it may sit in a group: Pack.Group.Mesh), else Pack.Mesh."""
+        ref = os.path.splitext(job["ukx"])[0] + "." + job["mesh"]
+        for m in kf_compile.list_meshes(cm.KF_DIR):
+            if m.get("ukx", "").lower() == job["ukx"].lower() and m.get("mesh") == job["mesh"] and m.get("ref"):
+                return m["ref"]
+        return ref
+
     def compile_create(self, job):
         """job: name, ukx, mesh, uax, female, bio, package (optional: the package several characters share).
         Writes and compiles <Name>Mod and <Name>ModSP, or the shared <Package> and <Package>SP."""
@@ -2206,7 +2230,7 @@ class Api:
         voice = self.compile_voice(job["uax"], job.get("voice_group")) if job.get("uax") else {"refs": {}}
         if voice.get("error"):
             return voice
-        full = dict(job, mesh_ref=os.path.splitext(job["ukx"])[0] + "." + job["mesh"], skins=info["skins"],
+        full = dict(job, mesh_ref=self._mesh_ref(job), skins=info["skins"],
                     utx=info["tex_file"] if info["tex_folder"] == "Textures" else job["ukx"],
                     portrait=info["portrait"], sleeves=info["sleeves"], voice=voice["refs"])
         with self._lock:
@@ -2242,11 +2266,11 @@ class Api:
         except Exception as e:  # noqa: BLE001
             return {"error": str(e)}
 
-    def compile_restore(self, upl):
+    def compile_restore(self, upl, forget=False):
         if not re.match(r"^[^\\/:]+\.upl$", upl or "", re.I):
             return {"error": "not a .upl file"}
         try:
-            kf_compile.restore_upl(cm.KF_DIR, upl)
+            kf_compile.restore_upl(cm.KF_DIR, upl, not forget)
         except Exception as e:  # noqa: BLE001
             return {"error": str(e)}
         return {"ok": True}
@@ -2274,7 +2298,7 @@ class Api:
         voice = self.compile_voice(job["uax"], job.get("voice_group")) if job.get("uax") else {"refs": {}}
         if voice.get("error"):
             return voice
-        full = dict(job, mesh_ref=os.path.splitext(job["ukx"])[0] + "." + job["mesh"], skins=info["skins"],
+        full = dict(job, mesh_ref=self._mesh_ref(job), skins=info["skins"],
                     utx=info["tex_file"] if info["tex_folder"] == "Textures" else job["ukx"],
                     portrait=info["portrait"], sleeves=info["sleeves"], voice=voice["refs"])
         if full["utx"] == job["ukx"]:            # no separate .utx to #exec load
@@ -2309,7 +2333,8 @@ class Api:
     def poll(self):
         with self._lock:
             lines, self._lines = self._lines, []
-            return {"lines": lines, "running": self._running, "ok": self._ok, "cancelled": getattr(self, "_cancelled", False)}
+            return {"lines": lines, "running": self._running, "ok": self._ok, "cancelled": getattr(self, "_cancelled", False),
+                    "no_ucc": any(cm.NO_UCC in l for l in lines)}
 
     def cancel(self):
         """The Cancel button of the Saving... box."""

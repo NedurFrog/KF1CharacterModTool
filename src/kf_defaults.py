@@ -30,8 +30,16 @@ def _class_default_object(u_path, class_name, prop):
     return _CDO_MEM[key]
 
 
-def _class_default_object_raw(u_path, class_name, prop):
-    """Object referenced by `prop` in a class's defaults inside a .u, following parent classes."""
+_U_MEM = {}
+
+
+def _u_parsed(u_path):
+    """(bytes, names, imports, exports, reader) of a .u, parsed once per file version (a scan asks about many classes)."""
+    st = os.stat(u_path)
+    key = (u_path, st.st_mtime_ns, st.st_size)
+    hit = _U_MEM.get(key)
+    if hit:
+        return hit
     b = open(u_path, "rb").read()
     r = _Reader(b, 12)
     ncount, noff, ecount, eoff, icount, ioff = [r.i32() for _ in range(6)]
@@ -43,6 +51,15 @@ def _class_default_object_raw(u_path, class_name, prop):
         cls, sup = r.ci(), r.ci(); outer = r.i32(); name = r.ci(); r.i32(); size = r.ci()
         off = r.ci() if size > 0 else 0
         exps.append((cls, sup, names[name], size, off))
+    if len(_U_MEM) > 6:
+        _U_MEM.clear()
+    _U_MEM[key] = (b, names, imps, exps, r)
+    return _U_MEM[key]
+
+
+def _class_default_object_raw(u_path, class_name, prop):
+    """Object referenced by `prop` in a class's defaults inside a .u, following parent classes."""
+    b, names, imps, exps, r = _u_parsed(u_path)
 
     def full(i):
         parts = []
@@ -108,89 +125,10 @@ def lewis_defaults(kf_dir):
     return out
 
 
-_SLEEVE_LIST_VERSION = 4
-_SLEEVE_NAMES = {"hands_1stp_military_diff": "Corporal Lewis", "hands_1stp_riot_d": "Police Briar/Davin"}
-
-
-def _system_signature(system):
-    """Name, size and date of every .upl / .u in System: when none changed the remembered list is good."""
-    import hashlib
-    h = hashlib.sha1(str(_SLEEVE_LIST_VERSION).encode())
-    for fn in sorted(os.listdir(system), key=str.lower):
-        if fn.lower().endswith((".upl", ".u")):
-            try:
-                st = os.stat(os.path.join(system, fn))
-            except OSError:
-                continue
-            h.update(("%s|%d|%d;" % (fn.lower(), st.st_size, st.st_mtime_ns)).encode())
-    return h.hexdigest()
-
-
 def official_sleeves(kf_dir):
-    """The official sleeve textures (remembered in the settings; System is only scanned when it changed)."""
-    import kf_paths
-    system = os.path.join(kf_dir or "", "System")
-    if not os.path.isdir(system):
-        return []
-    sig = _system_signature(system)
-    st = kf_paths.load_settings()
-    mem = st.get("official_sleeves") or {}
-    if mem.get("sig") == sig and mem.get("dir") == os.path.normcase(os.path.abspath(kf_dir)) and isinstance(mem.get("items"), list):
-        return mem["items"]
-    items = _scan_official_sleeves(kf_dir)
-    st["official_sleeves"] = {"sig": sig, "dir": os.path.normcase(os.path.abspath(kf_dir)), "items": items}
-    try:
-        kf_paths.save_settings(st)
-    except OSError:
-        pass
-    return items
-
-
-def _scan_official_sleeves(kf_dir):
-    """All official SleeveTexture refs used by vanilla .upl -> species in System."""
-    import kf_charmod as cm
-    system = os.path.join(kf_dir or "", "System")
-    stock_u = cm.STOCK_PACKAGES
-    u_files = {f.lower(): os.path.join(system, f) for f in os.listdir(system) if f.lower().endswith(".u")}
-    by_ref = {}
-    for fn in sorted(os.listdir(system), key=str.lower):
-        if not fn.lower().endswith(".upl") or fn.lower() in __import__("kf_paths").UNUSABLE_UPL:
-            continue
-        try:
-            lines = open(os.path.join(system, fn), encoding="latin-1").read().splitlines()
-        except OSError:
-            continue
-        for line in lines:
-            s = line.strip().lstrip("/")
-            if not s.lower().startswith("player=(") or ")" not in s:
-                continue
-            m_sp = re.search(r"species=([\w.]+)", s, re.I)
-            if not m_sp or "." not in m_sp.group(1):
-                continue
-            sp_pkg, sp_cls = m_sp.group(1).split(".", 1)
-            if sp_pkg.lower() not in stock_u:
-                continue
-            u_path = u_files.get(sp_pkg.lower() + ".u")
-            if not u_path:
-                continue
-            sl = _class_default_object(u_path, sp_cls, "SleeveTexture")
-            if not sl:
-                continue
-            m_dn = re.search(r'DefaultName=("([^"]*)"|[^,)]+)', s, re.I)
-            cname = (m_dn.group(2) if m_dn and m_dn.group(2) is not None else (m_dn.group(1) if m_dn else fn[:-4])).replace("_", " ").strip()
-            k = sl.lower()
-            if k not in by_ref:
-                by_ref[k] = {"ref": sl, "chars": []}
-            if cname and cname not in by_ref[k]["chars"]:
-                by_ref[k]["chars"].append(cname)
-    out = []
-    for item in sorted(by_ref.values(), key=lambda x: (x["chars"][0].lower() if x["chars"] else "", x["ref"].lower())):
-        tex_name = item["ref"].split(".")[-1]
-        chars = item["chars"]
-        shown = ", ".join(chars[:2]) + (" +%d" % (len(chars) - 2) if len(chars) > 2 else "")
-        item["label"] = _SLEEVE_NAMES.get(tex_name.lower()) or shown or tex_name           # the character name(s) only
-        out.append(item)
-    return out
+    """The official sleeve textures: a fixed list (KF1 gets no new ones), nothing is scanned."""
+    from kf_sleeves import OFFICIAL_SLEEVES
+    return [dict(i) for i in OFFICIAL_SLEEVES]
 
 
 def find_utx(kf_dir, package):

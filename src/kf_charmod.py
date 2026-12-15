@@ -99,13 +99,16 @@ def purge_steam_appid():
         pass
 
 
+NO_UCC = "UCC.exe was not found"          # the UI looks for this in the log to show its "install the SDK" box
+
+
 def ucc_command(system):
     """Full path to UCC (Windows doesn't search the working folder)."""
     exe = UCC_COMMAND[0]
     full = exe if os.path.isabs(exe) else os.path.abspath(os.path.join(system, exe))
     if not os.path.exists(full):
-        found = [f for f in os.listdir(system) if f.lower().startswith("ucc")]
-        sys.exit("  %s not found. UCC-like files in System: %s" % (full, ", ".join(found) or "none"))
+        sys.exit("  %s in %s.\n  Compiling needs the Killing Floor SDK (free on Steam, under Tools): "
+                 "install it, then try again." % (NO_UCC, system))
     return [full] + UCC_COMMAND[1:]
 
 
