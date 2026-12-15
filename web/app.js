@@ -24503,6 +24503,10 @@ void main() {
         { passive: !1 },
       );
   }
+  async function __fpExport(kind, cls, name) {
+    let r = await Ne("fp_export", kind, cls, name || null);
+    r && r.error && Tt("Export failed", `<div class="e small">${Ve(r.error)}</div>`, [{ label: "OK", primary: !0 }]);
+  }
   function __fpFill() {
     let a = ee("fpAn");
     a && ((a.innerHTML = se.anims.map((x, i) => `<option value="${i}">${Ve(x)}</option>`).join("")), (a.value = String(se.anim)));
@@ -25166,7 +25170,7 @@ void main() {
                 (ta(), e.value !== a.value && ((e.value = a.value), e.dispatchEvent(new Event("change", { bubbles: !0 }))));
               }),
             (o.oncontextmenu = (l) => {
-              (l.preventDefault(), l.stopPropagation(), e.id === "fpWep" && (__fpFav(a.value), o.classList.toggle("fav"), (a.className = o.classList.contains("fav") ? "fav" : "")), e.id === "charSel" && a.value.startsWith("u:") && _uMenu(l.clientX, l.clientY, a.value.slice(2)), e.id === "charSub" && a.value.startsWith("m:") && __chMenu(l.clientX, l.clientY, A.pack || (A.entry ? ia(A.entry) : null), a.value.slice(2)));
+              (l.preventDefault(), l.stopPropagation(), e.id === "fpWep" && Bv(l.clientX, l.clientY, [["Export", () => (ta(), __fpExport("psk", a.value))], [o.classList.contains("fav") ? "Unfavorite" : "Favorite", () => (__fpFav(a.value), o.classList.toggle("fav"), (a.className = o.classList.contains("fav") ? "fav" : ""))]]), e.id === "fpAn" && Bv(l.clientX, l.clientY, [["Export", () => (ta(), __fpExport("psa", se.cls, se.anims[+a.value]))]]), e.id === "charSel" && a.value.startsWith("u:") && _uMenu(l.clientX, l.clientY, a.value.slice(2)), e.id === "charSub" && a.value.startsWith("m:") && __chMenu(l.clientX, l.clientY, A.pack || (A.entry ? ia(A.entry) : null), a.value.slice(2)));
             }),
             e.id === "charSel" && a.value.startsWith("u:") && (o.onmousedown = (ev) => __packDragStart(ev, o, a.value.slice(2))),
             t.appendChild(o));
@@ -26930,7 +26934,7 @@ void main() {
   // copies the character (mesh and the textures it uses) into the other pack's unsaved state; nothing is written until that pack is saved
   async function __dupToPack(src, ch, dst, copyTex) {
     if (A.busy) return;
-    copyTex = copyTex === void 0 ? A.cfg.dup_tex !== !1 : !!copyTex;
+    copyTex = copyTex === void 0 ? A.cfg.dup_texture !== !1 : !!copyTex;
     let key = dst.toLowerCase(),
       openKey = __pkKey();
     if ((_l().members.get(dst) || []).some((x) => x.toLowerCase() === ch.toLowerCase())) return __pkFail("Duplicate", `${Ve(dst)} already has ${Ve(ch)}.`);
@@ -27002,10 +27006,10 @@ void main() {
     if (A.busy) return;
     if (!targets.length) return __pkFail(merge ? "Merge" : "Duplicate", "There is no other character pack to use.");
     if (merge && __pkDirtyOpen(pack, ch)) return __pkFail("Merge", "The open character has unsaved changes. Save it first, so they are not lost.");
-    let dt = A.cfg.dup_tex !== !1;
+    let dt = A.cfg.dup_texture !== !1;
     Tt(
       `${merge ? "Merge" : "Duplicate"} ${Ve(ch)} to :`,
-      `<div style="width:390px;margin:6px auto 0"><select class="kcombo" id="kdPack">${targets.map((p) => `<option value="${Ve(p)}">${Ve(p)}</option>`).join("")}</select></div>${merge ? "" : `<div style="width:390px;margin:14px auto 0;display:flex;align-items:center;gap:12px" data-tip="When ticked, textures used by this character will get duplicated to the target location. If unticked, it still uses texture on the old .utx"><input type="checkbox" id="kdDupTex"${dt ? " checked" : ""}><label for="kdDupTex" class="lbl2">Duplicate texture</label></div>`}`,
+      `<div style="width:390px;margin:6px auto 0"><select class="kcombo" id="kdPack">${targets.map((p) => `<option value="${Ve(p)}">${Ve(p)}</option>`).join("")}</select></div>${merge ? "" : `<div id="kdDupRow" style="width:390px;margin:12px auto 0;display:flex;align-items:center;gap:8px" data-tip="When ticked, textures used by this character will get duplicated to the target location. If unticked, it still uses texture on the old .utx"><input type="checkbox" id="kdDupTex"${dt ? " checked" : ""}><label for="kdDupTex" class="lbl2">Duplicate texture</label></div>`}`,
       [
         { label: "CANCEL" },
         {
@@ -27014,7 +27018,7 @@ void main() {
           onClick: () => {
             let v = ee("kdPack").value,
               c = ee("kdDupTex") ? ee("kdDupTex").checked : !0;
-            merge || ((A.cfg.dup_tex = c), Ne("set_setting", "dup_tex", c));
+            merge || ((A.cfg.dup_texture = c), Ne("set_setting", "dup_texture", c));
             merge ? __pkRun(pack, v, mode, ch) : __dupToPack(pack, ch, v, c);
           },
         },

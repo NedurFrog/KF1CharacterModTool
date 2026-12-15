@@ -75,12 +75,12 @@ class Api:
                 "mask_default": cb.PLACEHOLDER["mask"],
                 "last": kf_paths.load_settings().get("last"),
                 "volume": kf_paths.load_settings().get("volume", 0.2),
-                "dup_tex": kf_paths.load_settings().get("dup_tex", True),
+                "dup_texture": kf_paths.load_settings().get("dup_texture", True),
                 "game_refs": {k: v["label"] for k, v in kf_vfs.GAME_REFS.items()}}
 
     def set_setting(self, key, value):
         """Small remembered settings: 'last' (character to reopen), 'volume'."""
-        if key not in ("last", "volume", "fp_favs", "dup_tex"):
+        if key not in ("last", "volume", "fp_favs", "dup_texture"):
             return False
         st = kf_paths.load_settings()
         st[key] = value
@@ -481,6 +481,122 @@ class Api:
             return self._fp.get(name) or {"error": name + " not found in " + w["anim"]}
         except Exception as e:  # noqa: BLE001
             return {"error": str(e)}
+
+    # -- export a first-person weapon mesh (.psk) or one of its animations (.psa), like UE Explorer ------------------
+    @staticmethod
+    def _psa_bytes(seq, mesh_bones):
+        """One sequence of a MeshAnimation as an ActorX .psa (sampled at every frame)."""
+        import bisect
+        names = list(seq["bones"])
+        nb, frames = len(names), max(1, int(seq["frames"]))
+        by = {b[0].lower(): (i, b) for i, b in enumerate(mesh_bones)}
+        idx = {n.lower(): i for i, n in enumerate(names)}
+
+        def chunk(cid, size, items):
+            return cid.encode().ljust(20, b"\0") + struct.pack("<3i", 0x1E83B9, size, len(items)) + b"".join(items)
+
+        vb = []
+        for n in names:
+            hit = by.get(n.lower())
+            par = idx.get(mesh_bones[hit[1][1]][0].lower(), 0) if hit and hit[1][1] != hit[0] and hit[1][1] < len(mesh_bones) else 0
+            q, pos = (hit[1][3], hit[1][4]) if hit else ((0, 0, 0, 1), (0, 0, 0))
+            vb.append(n.encode("latin-1")[:63].ljust(64, b"\0") + struct.pack("<3i", 0, 0, par)
+                      + struct.pack("<4f", q[0], -q[1], q[2], -q[3]) + struct.pack("<3f", pos[0], -pos[1], pos[2])
+                      + struct.pack("<4f", 0, 0, 0, 0))
+        # parents' child counts
+        kids = [0] * nb
+        for i in range(1, nb):
+            p0 = struct.unpack_from("<i", vb[i], 72)[0]
+            if 0 <= p0 < nb and p0 != i:
+                kids[p0] += 1
+        vb = [v[:68] + struct.pack("<i", kids[i]) + v[72:] for i, v in enumerate(vb)]
+        rate = float(seq["rate"] or 30.0)
+        info = seq["name"].encode("latin-1")[:63].ljust(64, b"\0") + b"\0" * 64 + struct.pack(
+            "<4i3f3i", nb, 0, 0, frames * nb, 1.0, float(frames), rate, 0, 0, frames)
+
+        def sample(vals, times, dim, f):
+            n = len(vals) // dim
+            if n <= 1:
+                return list(vals[:dim])
+            k = bisect.bisect_right(times, f) - 1
+            if k < 0:
+                return list(vals[:dim])
+            if k >= n - 1:
+                return list(vals[(n - 1) * dim:n * dim])
+            t0, t1 = times[k], times[k + 1]
+            a = (f - t0) / (t1 - t0) if t1 > t0 else 0.0
+            v0, v1 = vals[k * dim:(k + 1) * dim], vals[(k + 1) * dim:(k + 2) * dim]
+            if dim == 4:
+                if sum(x * y for x, y in zip(v0, v1)) < 0:
+                    v1 = [-x for x in v1]
+                r = [x + (y - x) * a for x, y in zip(v0, v1)]
+                m = sum(x * x for x in r) ** 0.5 or 1.0
+                return [x / m for x in r]
+            return [x + (y - x) * a for x, y in zip(v0, v1)]
+
+        keys = []
+        tr = seq["tracks"]
+        for f in range(frames):
+            for b in range(nb):
+                t = tr[b] if b < len(tr) else {"q": [0, 0, 0, 1], "p": [0, 0, 0], "t": []}
+                nq, npos = len(t["q"]) // 4, len(t["p"]) // 3
+                tq = t["t"] if len(t["t"]) == nq else list(range(nq))
+                tp = t["t"] if len(t["t"]) == npos else list(range(npos))
+                q = sample(t["q"], tq, 4, f) if nq else [0, 0, 0, 1]
+                p = sample(t["p"], tp, 3, f) if npos else [0, 0, 0]
+                keys.append(struct.pack("<3f4ff", *p, *q, 1.0))
+        return (chunk("ANIMHEAD", 0, []) + chunk("BONENAMES", 120, vb) + chunk("ANIMINFO", 168, [info])
+                + chunk("ANIMKEYS", 32, keys))
+
+    def fp_export(self, kind, cls, name=None):
+        """Save dialog, then the first-person weapon mesh as .psk (kind 'psk') or one animation as .psa (kind 'psa')."""
+        w = self._fp_entry(cls)
+        if not w:
+            return {"error": "weapon catalog is missing"}
+        try:
+            if kind == "psk":
+                data = kf_vfs.read_bytes(kf_vfs.mesh(os.path.join(cm.KF_DIR or "", "Animations", w["ukx"] + ".ukx"), w["mesh"]))
+                base = w["mesh"]
+            else:
+                seq = self.fp_anim(name, cls)
+                if seq.get("error"):
+                    return seq
+                mesh = kf_ukxmesh.read_mesh(os.path.join(cm.KF_DIR or "", "Animations", w["ukx"] + ".ukx"), w["mesh"])
+                data = self._psa_bytes(seq, mesh["bones"])
+                base = seq["name"]
+        except Exception as e:  # noqa: BLE001
+            return {"error": str(e)}
+        base = re.sub(r'[<>:"/\\|?*]', "_", base or "export")
+        start = self._last_dir.get("export") or HERE
+        if not os.path.isdir(start):
+            start = HERE
+        label = "ActorX mesh (*.psk)" if kind == "psk" else "ActorX animation (*.psa)"
+        try:
+            if self._window is not None:
+                import webview
+                FD = getattr(webview, "FileDialog", None)
+                mode = FD.SAVE if FD else webview.SAVE_DIALOG
+                res = self._window.create_file_dialog(mode, directory=start, save_filename=base + "." + kind, file_types=(label,))
+                path = (res[0] if res else None) if isinstance(res, (list, tuple)) else res
+            else:
+                import tkinter
+                from tkinter import filedialog
+                root = tkinter.Tk(); root.withdraw(); root.attributes("-topmost", True)
+                path = filedialog.asksaveasfilename(initialdir=start, initialfile=base + "." + kind)
+                root.destroy()
+        except Exception as e:  # noqa: BLE001
+            return {"error": str(e)}
+        if not path:
+            return {"path": None}
+        if not path.lower().endswith("." + kind):
+            path += "." + kind
+        try:
+            with open(path, "wb") as fh:
+                fh.write(data)
+        except OSError as e:
+            return {"error": str(e)}
+        self._last_dir["export"] = os.path.dirname(path)
+        return {"path": path}
 
     # -- Voicelines ---------------------------------------------------------------
     def voice_groups(self):

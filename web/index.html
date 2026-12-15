@@ -194,10 +194,13 @@
   #fpBox { flex: 1; min-height: 120px; margin-top: 8px; position: relative; }
   #fpBox canvas { position: absolute; background: #000; outline: 1px solid #333; }
   .kname { width: 100%; margin-top: 10px; background: #141414; color: #fff; border: 1px solid #555; font: 18px "KFVera", sans-serif; padding: 4px 8px; outline: none; }
-  #fpOverlay { position: fixed; inset: 0; z-index: 90; background: rgba(0,0,0,.72); }
+  #fpOverlay { position: fixed; inset: 0; z-index: 90; background: rgba(0,0,0,.93); }
   #fpBigWrap { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; }
   #fpBig { position: relative; width: min(80vw, calc((80vh - 40px) * 16 / 9)); aspect-ratio: 16 / 9; }
   #fpBigWrap .fpsel { width: min(80vw, calc((80vh - 40px) * 16 / 9)); }
+  #fpBigWrap .fpsel select.kcombo { flex: 0 0 calc(25% - 4px); }
+  #kdDupRow input[type=checkbox] { width: 18px !important; height: 18px !important; margin: 0; }
+  #kdDupRow label { font-size: 13px; }
   #fpBig canvas { position: absolute; outline: 1px solid #555; }
   #compileView { grid-column: 1 / 4; grid-row: 1 / 3; display: grid; grid-template-rows: 1fr 1fr; gap: 8px; min-height: 0; }
   #cVanP #cPick { right: 34%; }
