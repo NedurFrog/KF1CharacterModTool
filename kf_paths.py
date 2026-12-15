@@ -15,6 +15,8 @@ BASE = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
 APP_DIR = os.path.dirname(sys.executable) if FROZEN else os.path.dirname(os.path.abspath(__file__))
 ASSETS = os.path.join(BASE, "assets")
 WEB = os.path.join(BASE, "web")
+# vanilla .upl files that can not be used in the game: never read, listed or offered anywhere
+UNUSABLE_UPL = {"harchier_spebbington.upl"}
 SETTINGS = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "KFCharacterTool", "settings.json")
 
 
@@ -72,8 +74,7 @@ def _steam_roots():
                     pass
     except ImportError:
         pass
-    roots += [r"C:\Program Files (x86)\Steam", r"C:\Program Files\Steam", r"D:\Program Files (x86)\Steam",
-              r"D:\Steam", r"E:\Steam", r"D:\SteamLibrary", r"E:\SteamLibrary"]
+    roots += [r"C:\Program Files (x86)\Steam", r"C:\Program Files\Steam"]
     libs = []
     for r in roots:
         r = os.path.normpath(r)
@@ -96,7 +97,18 @@ def _steam_roots():
 def find_kf_dir(default=None):
     """Saved setting -> the scripts' default -> every Steam library."""
     s = load_settings().get("kf_dir")
-    for cand in [s, default] + [os.path.join(l, "steamapps", "common", "KillingFloor") for l in _steam_roots()]:
+    cands = [s, default]
+    for lib in _steam_roots():
+        apps = os.path.join(lib, "steamapps")
+        # Killing Floor is Steam app 1250: its manifest names the install folder (it may have been renamed)
+        try:
+            text = open(os.path.join(apps, "appmanifest_1250.acf"), encoding="utf-8", errors="replace").read()
+            m = re.search(r'"installdir"\s+"([^"]+)"', text)
+            m and cands.append(os.path.join(apps, "common", m.group(1)))
+        except OSError:
+            pass
+        cands.append(os.path.join(apps, "common", "KillingFloor"))
+    for cand in cands:
         if is_kf_dir(cand):
             return os.path.normpath(cand)
     return None

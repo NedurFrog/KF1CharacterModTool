@@ -54,6 +54,24 @@ def package_index(path):
     return names, imps, exps
 
 
+def export_paths(path, classes=None, keep_case=False):
+    """{'group.sub.name' (lower case): class} of every export in a package, groups followed up the outer chain.
+    A mesh ref 'Pkg.Group.Mesh' is only real when that exact path exists in Pkg."""
+    exps = package_index(path)[2]
+    out = {}
+    for cname, name, _sz, _off, outer in exps:
+        if classes and cname not in classes:
+            continue
+        parts, o, guard = [name], outer, 0
+        while o and guard < 32:
+            parts.append(exps[o - 1][1])
+            o = exps[o - 1][4]
+            guard += 1
+        full = ".".join(reversed(parts))
+        out[full if keep_case else full.lower()] = cname
+    return out
+
+
 def _find_chain(seg, base, start):
     """Offset of the lazy Points array. Every lazy array starts with an int32 that points just past
     its own data, so only offsets whose int32 lands inside the object are candidates."""
@@ -218,7 +236,7 @@ def _read_lod0(seg, bones_end, nb):
     return points, wedges, tris, influences
 
 
-def read_mesh(ukx_path, mesh_name):
+def read_mesh(ukx_path, mesh_name, bones_only=False):
     names, imps, exps = package_index(ukx_path)
     hit = next((e for e in exps if e[0] == "SkeletalMesh" and e[1].lower() == mesh_name.lower()), None)
     if not hit:
@@ -285,6 +303,8 @@ def read_mesh(ukx_path, mesh_name):
             continue
     if not bones:
         raise UkxMeshError("couldn't find the skeleton in %s" % mesh_name)
+    if bones_only:                                # quick: the geometry is the slow part
+        return {"bones": bones, "scale": scale}
 
     # --- raw import data: lazy Points -> Wedges -> Triangles -> Influences chain ---
     p = _find_chain(seg, base, after_header)

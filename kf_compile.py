@@ -18,19 +18,24 @@ import subprocess
 
 import kf_charmod as cm
 import kf_guid
+import kf_paths
 import kf_voice
-from kf_ukxmesh import package_index, read_mesh
+from kf_ukxmesh import package_index, read_mesh, export_paths
 
 OFFICIAL_UKX_EXTRA = {n.lower() for n in (
-    "22PatchMesh Foundry_anim FrightYard_SKM Gear_anm HillbillyHorror_anim Patch2Anims Pier_anim Yahct_Anim "
-    "PieFPG_A").split()}
+    "22PatchMesh Foundry_anim FrightYard_SKM Gear_anm HillbillyHorror_anim Patch2Anims Pier_anim Yahct_Anim").split()}
+OFFICIAL_UKX = re.compile(
+    r"(kfboss|kfcharactermodels|kfcharactersb|kfmapobjects|kfsoldiers|kfvehiclemodels|kfweaponmodels"
+    r"|kf_(freaks2?_trip.*|gibbs_trip|ijc_.*|mac10mpanims|rachelc_anim|ringmaster_trip|robotdance|soldier_trip"
+    r"|weapons.*|wep_.*|wp3rd.*))$")
 MATERIALS = {"Shader", "Texture", "Combiner", "FinalBlend", "TexEnvMap", "TexPanner", "TexRotator", "TexOscillator",
              "TexScaler", "Material", "ConstantColor", "FadeColor", "ColorModifier", "MaterialSwitch", "Cubemap"}
 
 
 def is_official_ukx(stem):
     s = stem.lower()
-    return s.startswith("kf") or s in OFFICIAL_UKX_EXTRA
+    # not every KF_ package is the game's own (KF_FEAR_Chars is a mod), so match the stock names
+    return bool(OFFICIAL_UKX.match(s)) or s in OFFICIAL_UKX_EXTRA
 
 
 # ----------------------------------------------------------------------------
@@ -63,8 +68,23 @@ def _paths(path):
     return out
 
 
+_RIGGED = {}      # (path, date, mesh) -> has the character skeleton; kept in memory only
+
+
+def _is_character(path, mesh):
+    key = (path, os.stat(path).st_mtime_ns, mesh)
+    if key not in _RIGGED:
+        import kf_gamedata
+        try:
+            _RIGGED[key] = not kf_gamedata.mesh_rig_error(path, mesh)
+        except Exception:  # noqa: BLE001
+            _RIGGED[key] = True              # unreadable: listed, so opening it says why
+    return _RIGGED[key]
+
+
 def list_meshes(kf_dir):
-    """Custom skeletal meshes in Animations: [{'ukx', 'mesh', 'ref', 'name'}]."""
+    """Custom character meshes in Animations: [{'ukx', 'mesh', 'ref', 'name'}].
+    Meshes without the KF character skeleton (weapons, props) are left out."""
     anim = os.path.join(kf_dir, "Animations")
     out = []
     for f in sorted(os.listdir(anim) if os.path.isdir(anim) else [], key=str.lower):
@@ -73,12 +93,19 @@ def list_meshes(kf_dir):
             continue
         try:
             meshes = [e[1] for e in package_index(os.path.join(anim, f))[2] if e[0] == "SkeletalMesh"]
+            full = {}                                      # mesh name -> 'Group.Mesh' when it sits in a group
+            for path, cls in export_paths(os.path.join(anim, f), keep_case=True).items():
+                if cls == "SkeletalMesh":
+                    full.setdefault(path.rsplit(".", 1)[-1], path)
         except Exception:  # noqa: BLE001
             continue
         for m in meshes:
+            if not _is_character(os.path.join(anim, f), m):
+                continue
             name = m if len(meshes) > 1 else re.sub(r"_[AH]$", "", stem, flags=re.I)
             name = re.sub(r"[^A-Za-z0-9_]", "_", re.sub(r"_Mesh$", "", name, flags=re.I))
-            out.append({"ukx": f, "mesh": m, "ref": stem + "." + m, "name": name})
+            ref = stem + "." + full.get(m, m)            # the exact path: a mesh in a group is Pkg.Group.Mesh
+            out.append({"ukx": f, "mesh": m, "ref": ref, "name": name})
     return out
 
 
@@ -94,29 +121,43 @@ def mesh_skins(kf_dir, ukx, mesh):
     return out
 
 
-def find_texture(kf_dir, pkg_file, words, folder="Textures"):
-    """Full path of the first texture in a package whose name contains any of `words`."""
+def find_texture(kf_dir, pkg_file, words, folder="Textures", group=None):
+    """Full path of the first texture in a package whose name contains any of `words`;
+    one inside `group` (a package several characters share) comes first."""
     path = os.path.join(kf_dir, folder, pkg_file)
     if not os.path.isfile(path):
         return None
+    first = None
     for (kind, low), (cls, full) in _paths(path).items():
         if kind == "exp" and cls in MATERIALS and any(w in low for w in words):
-            return full
-    return None
+            if not group or ".%s." % group.lower() in full.lower():
+                return full
+            first = first or full
+    return first
+
+
+def voice_path(kf_dir, name):
+    """Where a voicepack file is: Sounds\\<name>.uax - or, for a mod that keeps its sounds in the mesh package, Animations\\<name>.ukx."""
+    return os.path.join(kf_dir, "Animations" if name.lower().endswith(".ukx") else "Sounds", name)
 
 
 def voice_refs(kf_dir, uax, group=None):
     """{template group: full path of the .uax group that fills that slot}.
     group: only the sound groups inside that sub-package ('' = the ones outside any); None = all."""
-    path = os.path.join(kf_dir, "Sounds", uax)
+    path = voice_path(kf_dir, uax)
     u = kf_voice.read_uax(path)
     slots = kf_voice.slot_map(kf_dir, uax)
     paths = _paths(path)
+    if not kf_voice.is_multi_set(u, slots):
+        group = None                       # one voice spread over sub-packages: every sound group belongs to it
     out = {}
     for g in u["groups"]:
         if group is not None and (u["outer"].get(g) or "") != group:
             continue
         canon = slots.get(g) or kf_voice.stem_group(g + "_1") or (g if g in kf_voice.GROUPS else None)
+        if not canon and "_" in g:            # a voicepack shared by several characters: Wak_MEDIC -> MEDIC
+            rest = g.split("_", 1)[1]
+            canon = kf_voice.stem_group(rest + "_1") or (rest if rest in kf_voice.GROUPS else None)
         if canon and canon not in out:
             out[canon] = paths[("exp", g.lower())][1]
     return out
@@ -138,7 +179,7 @@ def list_upls(kf_dir, own_package=None):
     custom = kf_gamedata.custom_packages(kf_dir)
     out = []
     for f in sorted(os.listdir(system), key=str.lower):
-        if not f.lower().endswith(".upl"):
+        if not f.lower().endswith(".upl") or f.lower() in kf_paths.UNUSABLE_UPL:
             continue
         lines = open(os.path.join(system, f), encoding="latin-1").read().splitlines()
         active = next((l.strip() for l in lines if l.strip().lower().startswith("player=(")), None)
@@ -157,9 +198,10 @@ def list_upls(kf_dir, own_package=None):
     return out
 
 
-def write_upl(kf_dir, upl, fields, log):
+def write_upl(kf_dir, upl, fields, log, dest=None):
     """Line 1 [Public], line 2 the original Player= line commented out with '/', line 3 empty,
-    line 4 the new Player= line (the original's settings with our mesh, species and skins)."""
+    line 4 the new Player= line (the original's settings with our mesh, species and skins).
+    dest: a folder to write the .upl into instead of the game's System folder (the game's one is only read)."""
     path = os.path.join(kf_dir, "System", upl)
     lines = open(path, encoding="latin-1").read().splitlines()
     original = next((l.strip()[1:] for l in lines if l.strip().lower().startswith("/player=(")), None) \
@@ -173,7 +215,8 @@ def write_upl(kf_dir, upl, fields, log):
             new = pat.sub(lambda m: m.group(1) + value, new, count=1)
         else:
             new = new[:-1] + ",%s=%s)" % (key, value)
-    with open(path, "w", encoding="latin-1", newline="\r\n") as fh:
+    out = os.path.join(dest, upl) if dest else path
+    with open(out, "w", encoding="latin-1", newline="\r\n") as fh:
         fh.write("\n".join(["[Public]", "/" + original, "", new]) + "\n")
     log("  %s: original line commented out, character on line 4" % upl)
 
@@ -331,7 +374,13 @@ def voice_uax(kf_dir, voice_class):
     refs = class_defaults(kf_dir, pkg, cls, VOICE_PROPS)
     sounds = os.path.join(kf_dir, "Sounds")
     have = {f.lower(): f for f in os.listdir(sounds)} if os.path.isdir(sounds) else {}
-    return sorted({have.get((v.split(".")[0] + ".uax").lower(), v.split(".")[0] + ".uax") for v in refs.values()})
+    anims = os.path.join(kf_dir, "Animations")
+    own = {f.lower(): f for f in os.listdir(anims) if f.lower().endswith(".ukx")} if os.path.isdir(anims) else {}
+
+    def file_of(v):
+        pkg = v.split(".")[0]
+        return have.get((pkg + ".uax").lower()) or own.get((pkg + ".ukx").lower()) or pkg + ".uax"
+    return sorted({file_of(v) for v in refs.values() if re.match(r"^[A-Za-z_]\w*\.[\w.]+$", v)})     # a value that is not a plain Pkg.Name is not a reference
 
 
 def voice_group(kf_dir, voice_class):
@@ -396,8 +445,22 @@ def restore_upl(kf_dir, upl):
     original = next((l.strip()[1:] for l in lines if l.strip().lower().startswith("/player=(")), None)
     if not original:
         raise RuntimeError("%s has no original line to restore (it was not changed this way)" % upl)
+    active = next((l.strip() for l in lines if l.strip().lower().startswith("player=(")), None)
     with open(path, "w", encoding="latin-1", newline="\r\n") as fh:
-        fh.write("[Public]\n" + original + "\n")
+        # the mod's line stays as /ModPlayer=: the character remains in the list and Undo can put it back
+        fh.write("[Public]\n" + original + "\n" + ("/Mod" + active + "\n" if active else ""))
+
+
+def reapply_upl(kf_dir, upl):
+    """Undo of restore_upl: the remembered /ModPlayer= line is the character on this slot again."""
+    path = os.path.join(kf_dir, "System", upl)
+    lines = open(path, encoding="latin-1").read().splitlines()
+    original = next((l.strip() for l in lines if l.strip().lower().startswith("player=(")), None)
+    mod = next((l.strip()[4:] for l in lines if l.strip().lower().startswith("/modplayer=(")), None)
+    if not original or not mod:
+        raise RuntimeError("%s has no character to put back" % upl)
+    with open(path, "w", encoding="latin-1", newline="\r\n") as fh:
+        fh.write("\n".join(["[Public]", "/" + original, "", mod]) + "\n")
 
 
 # ----------------------------------------------------------------------------
@@ -469,19 +532,283 @@ def _record_uc(name, pkg, job):
     return "\r\n".join(lines) + "\r\n"
 
 
+def shared_check(kf_dir, share, name):
+    names = {n.lower() for n in ([name] if isinstance(name, str) else name)}
+    """A package shared by several characters is recompiled from its Classes folder, so every character
+    already in it must have its sources there - else compiling would silently drop them.
+    Returns the characters whose sources are missing."""
+    lost = []
+    for pkg in (share, share + "SP"):
+        u = _u_path(kf_dir, pkg)
+        if not u:
+            continue
+        have = {f.lower() for f in os.listdir(os.path.join(kf_dir, pkg, "Classes"))} \
+            if os.path.isdir(os.path.join(kf_dir, pkg, "Classes")) else set()
+        for cls in package_species(kf_dir, pkg):
+            ch = cls[:-len("Species")] if cls.lower().endswith("species") else cls
+            if ch.lower() not in names and (ch + "Species.uc").lower() not in have and ch not in lost:
+                lost.append(ch)
+    return lost
+
+
+_DECOMP = {}
+
+
+def _default_props(b, names, imps, exps, d, pkg):
+    """The defaultproperties block of one class export, as text lines (empty if none can be read).
+    UCC keeps a class's source text in the .u but not its defaultproperties, so those are rebuilt
+    from the binary tags: byte / int / bool / float / object / name / string values."""
+    import struct
+    from kf_defaults import _Reader
+    none = names.index("None") if "None" in names else -1
+
+    def objref(v):
+        if v < 0:
+            c, outer, n = imps[-v - 1]
+            parts, i = [n], outer
+            while i < 0:
+                _c, outer2, n2 = imps[-i - 1]
+                parts.append(n2); i = outer2
+            return c, ".".join(reversed(parts))
+        if v > 0:
+            return "Object", "%s.%s" % (pkg, exps[v - 1][2])
+        return None, "None"
+
+    def chain(p):
+        r = _Reader(d, p)
+        out = []
+        while True:
+            n = r.ci()
+            if n == none:
+                return out if out and r.p <= len(d) else None
+            if not (0 <= n < len(names)):
+                return None
+            info = r.u8(); t = info & 0xF; si = (info >> 4) & 7
+            if t not in (1, 2, 3, 4, 5, 6, 9, 13):
+                return None
+            size_v = {0: 1, 1: 2, 2: 4, 3: 12, 4: 16}.get(si)
+            if si == 5: size_v = r.u8()
+            elif si == 6: size_v = struct.unpack_from("<H", d, r.p)[0]; r.p += 2
+            elif si == 7: size_v = r.i32()
+            idx = None
+            if info & 0x80 and t != 3:
+                f = r.u8()
+                idx = f if f < 0x80 else (((f & 0x3F) << 8) | r.u8()) if f < 0xC0 else None
+                if idx is None:
+                    return None
+            start = r.p
+            if t == 3:
+                val = "True" if info & 0x80 else "False"; size_v = 0
+            elif t == 1:
+                val = str(d[start])
+            elif t == 2:
+                val = str(struct.unpack_from("<i", d, start)[0])
+            elif t == 4:
+                val = ("%g" % struct.unpack_from("<f", d, start)[0])
+                val = val if "." in val or "e" in val else val + ".0"
+            elif t == 5:
+                c, path = objref(_Reader(d, start).ci())
+                val = path if path == "None" else "%s'%s'" % (c if c and c != "Class" else "Class", path)
+            elif t == 6:
+                val = names[_Reader(d, start).ci()]
+            elif t == 9:                      # a dynamic array of object refs: count, then one ref each
+                ar = _Reader(d, start); cnt = ar.ci()
+                if not 0 < cnt <= 64:
+                    return None
+                refs = [ar.ci() for _ in range(cnt)]
+                if ar.p != start + (size_v or 0):
+                    return None
+                for k, v in enumerate(refs):
+                    c, path = objref(v)
+                    out.append((names[n], k, path if path == "None" else "%s'%s'" % (c or "Object", path)))
+                r.p = start + (size_v or 0)
+                continue
+            else:
+                sr = _Reader(d, start); ln = sr.ci()
+                if not 0 <= ln <= 4096:
+                    return None
+                val = '"%s"' % d[sr.p:sr.p + ln].split(b"\0")[0].decode("latin-1").replace('"', '\\"')
+            r.p = start + (size_v or 0)
+            out.append((names[n], idx, val))
+            if len(out) > 400 or r.p > len(d):
+                return None
+
+    best = None
+    for p in range(len(d)):
+        try:
+            c = chain(p)
+        except Exception:  # noqa: BLE001
+            continue
+        if c and (best is None or len(c) > len(best)):
+            best = c
+    best = list(best or [])
+    # the longest run can start in the class header's bytes: those fake tags carry the name of a package or
+    # object (Core, Lighting ...) or a string full of control characters - drop them from the front
+    objnames = {n.lower() for _c, _o, n in imps} | {e[2].lower() for e in exps}
+    objnames.add(pkg.lower())
+    junk = lambda e: (e[0].lower() in objnames or e[2] == '""' or ".ScriptText'" in e[2] or re.fullmatch(r"-?[\d.e+-]+|True|False", e[2])
+                      or (e[2].startswith('"') and re.search(r"[^\x20-\x7e\t]", e[2])))
+    while best and junk(best[0]):          # (a real block starts with an object / string property)
+        best.pop(0)
+    if len(best) == 1 and not best[0][2].startswith(("\"", "Class'")) and "'" not in best[0][2]:
+        return []                                  # one lone number: noise, not a real block
+    arrays = {n for n, i, _v in best if i}         # the first element of an array carries no index
+    seen = set()
+    rows = []
+    for n, i, v in best:
+        if i is None and n in arrays and n not in seen:
+            i = 0
+        seen.add(n)
+        rows.append("    %s%s=%s" % (n, "" if i is None else "(%d)" % i, v))
+    return rows
+
+
+def decompile_u(kf_dir, pkg):
+    """{ClassName.uc: text} of a compiled package that has no source folder: the class text the .u keeps,
+    plus a rebuilt defaultproperties block."""
+    u = _u_path(kf_dir, pkg)
+    if not u:
+        return {}
+    key = (u, _stamp(u))
+    if key in _DECOMP:
+        return _DECOMP[key]
+    b, names, imps, exps = _parsed(u)
+    out = {}
+    for c, sup, name, size, off in exps:
+        if c != 0:
+            continue
+        m = re.search(rb"class\s+" + re.escape(name.encode("latin-1")) + rb"\s+(?:extends|expands)[^\x00]*", b, re.I)
+        if not m:
+            continue
+        text = m.group(0).decode("latin-1").replace("\r\n", "\n").replace("\n", "\r\n").rstrip()
+        props = []
+        try:
+            props = _default_props(b, names, imps, exps, b[off:off + size], pkg)
+        except Exception:  # noqa: BLE001
+            pass
+        if props and "defaultproperties" not in text.lower():
+            text += "\r\n\r\ndefaultproperties\r\n{\r\n" + "\r\n".join(props) + "\r\n}"
+        out[name + ".uc"] = text + "\r\n"
+    if len(_DECOMP) > 8:
+        _DECOMP.clear()
+    _DECOMP[key] = out
+    return out
+
+
+def shared_sources(kf_dir, share):
+    """{folder: [.uc files]} of a shared package's two source folders (for the Sources viewer); a
+    package without a source folder is read from its .u. Second value: the folders that came from a .u."""
+    out, from_u, sides = {}, [], {}
+    for pkg in (share, share + "SP"):
+        d = os.path.join(kf_dir, pkg, "Classes")
+        if os.path.isdir(d):
+            out[pkg] = sorted(f for f in os.listdir(d) if f.lower().endswith(".uc"))
+            has_record = any(re.search(r"extends\s+PlayerRecordClass", open(os.path.join(d, f), encoding="latin-1").read(4000), re.I)
+                             for f in out[pkg])
+        else:
+            dec = decompile_u(kf_dir, pkg)
+            if not dec:
+                continue
+            out[pkg] = sorted(dec)
+            from_u.append(pkg)
+            has_record = any(re.search(r"extends\s+PlayerRecordClass", t, re.I) for t in dec.values())
+        # a PlayerRecordClass is what makes a mod graylisted: a package that holds one is the Server Perks one
+        sides[pkg] = "sp" if has_record else "client"
+    return out, from_u, sides
+
+
+class scratch_sources:
+    """The <Pkg> (+ <Pkg>_bak) source folders a compile creates in the game folder are only working files: when the
+    compile is over - done or failed - the ones it made are deleted. A folder that was already there (the
+    modder's own sources) is never touched by this."""
+    def __init__(self, kf_dir, pkgs, log=None):
+        self.kf, self.log = kf_dir, log
+        self.new = [os.path.join(kf_dir, p + sfx) for p in pkgs for sfx in ("", "_bak")
+                    if not os.path.isdir(os.path.join(kf_dir, p + sfx))]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        for d in self.new:
+            if os.path.isdir(d):
+                shutil.rmtree(d, ignore_errors=True)       # not the Recycle Bin: they are only working files
+        return False
+
+
+def check_sound_refs(kf_dir, pkgs):
+    """Every Sound'Pkg.Name' a package's sources use must have its .uax (or .ukx) in the game: UCC would stop
+    with one 'unresolved reference' error per sound. Returns {sound package: [classes that use it]}."""
+    have = {f[:-4].lower() for sub in ("Sounds", "Animations") for f in (os.listdir(os.path.join(kf_dir, sub))
+            if os.path.isdir(os.path.join(kf_dir, sub)) else []) if f.lower().endswith((".uax", ".ukx"))}
+    bad = {}
+    for pkg in pkgs:
+        d = os.path.join(kf_dir, pkg, "Classes")
+        for f in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+            if not f.lower().endswith(".uc"):
+                continue
+            text = open(os.path.join(d, f), encoding="latin-1").read()
+            for sp in set(re.findall(r"Sound'([A-Za-z0-9_]+)\.", text)):
+                if sp.lower() not in have and f[:-3] not in bad.setdefault(sp, []):
+                    bad[sp].append(f[:-3])
+    return bad
+
+
+def _sound_refs_error(bad):
+    return RuntimeError("Not compiled: %s. Put the voicepack back in Sounds (it may be in the Recycle Bin), or give "
+                        "those characters another voicepack first."
+                        % "; ".join("%s.uax is missing but used by %s" % (sp, ", ".join(sorted(cl))) for sp, cl in sorted(bad.items())))
+
+
+def restore_sources(kf_dir, share, log):
+    """A shared package compiled by someone else has no Classes folder (or only some of it): the class text its
+    .u keeps (and its rebuilt defaultproperties) is written back for every class that has no .uc yet, so the
+    recompile keeps all of its characters."""
+    done = []
+    for pkg in (share, share + "SP"):
+        dec = decompile_u(kf_dir, pkg)
+        if not dec:
+            continue
+        d = os.path.join(kf_dir, pkg, "Classes")
+        have = {f.lower() for f in os.listdir(d)} if os.path.isdir(d) else set()
+        todo = {f: t for f, t in dec.items() if f.lower() not in have}
+        if not todo:
+            continue
+        os.makedirs(d, exist_ok=True)
+        for f, t in todo.items():
+            with open(os.path.join(d, f), "w", encoding="latin-1", newline="") as fh:
+                fh.write(t)
+        done.append("%s\\Classes: %s" % (pkg, ", ".join(sorted(todo))))
+    for l in done:
+        log("  sources read back from the compiled .u - " + l)
+    return done
+
+
 def write_sources(kf_dir, job, log):
-    """Writes <KF>\\<Pkg>\\Classes fresh (an older folder is moved to <Pkg>_bak first)."""
+    """Writes <KF>\\<Pkg>\\Classes fresh (an older folder is moved to <Pkg>_bak first).
+    With job["package"] (a package several characters share) only this character's files are replaced."""
     name = job["name"]
-    pkg = name + ("ModSP" if job["mode"] == "serverperks" else "Mod")
+    share = job.get("package")
+    sp = job["mode"] == "serverperks"
+    pkg = (share + ("SP" if sp else "")) if share else name + ("ModSP" if sp else "Mod")
     root = os.path.join(kf_dir, pkg)
-    if os.path.isdir(root):
-        bak = root + "_bak"
-        if os.path.isdir(bak):
-            shutil.rmtree(bak)
-        shutil.move(root, bak)
-        log("  old %s source moved to %s_bak" % (pkg, pkg))
     cls_dir = os.path.join(root, "Classes")
-    os.makedirs(cls_dir)
+    if share:
+        if os.path.isdir(root):
+            bak = root + "_bak"
+            if os.path.isdir(bak):
+                shutil.rmtree(bak)
+            shutil.copytree(root, bak)
+            log("  %s source copied to %s_bak" % (pkg, pkg))
+        os.makedirs(cls_dir, exist_ok=True)
+    else:
+        if os.path.isdir(root):
+            bak = root + "_bak"
+            if os.path.isdir(bak):
+                shutil.rmtree(bak)
+            shutil.move(root, bak)
+            log("  old %s source moved to %s_bak" % (pkg, pkg))
+        os.makedirs(cls_dir)
     files = {
         name + "Species.uc": _species_uc(name + "Species", pkg, job.get("species_parent") or "CivilianSpecies",
                                          job.get("sleeves"), job.get("female"), bool(job["voice"])),
@@ -489,7 +816,7 @@ def write_sources(kf_dir, job, log):
     if job["voice"]:
         files[name + "VoicePack.uc"] = _voicepack_uc(name + "VoicePack", job["voice"])
         files[name + "SoundGroup.uc"] = _soundgroup_uc(name + "SoundGroup", job["voice"])
-    if job["mode"] == "serverperks":
+    if sp:
         files[name + ".uc"] = _record_uc(name, pkg, job)      # never in the client-sided package
     for f, text in files.items():
         with open(os.path.join(cls_dir, f), "w", encoding="latin-1", newline="") as fh:
@@ -567,6 +894,12 @@ def compile_package(kf_dir, pkg, log):
 
 
 def run(kf_dir, job, log):
+    base = job.get("package") or job["name"] + ("ModSP" if job["mode"] == "serverperks" else "Mod")
+    with scratch_sources(kf_dir, [base, base + "SP"] if job.get("package") else [base], log):
+        return _run(kf_dir, job, log)
+
+
+def _run(kf_dir, job, log):
     pkg = write_sources(kf_dir, job, log)
     compile_package(kf_dir, pkg, log)
     if job["mode"] == "client" and job.get("upl"):
@@ -609,9 +942,9 @@ def mod_info(kf_dir, entry):
     pkg, cls = (species.split(".", 1) + [""])[:2]
     voice_cls = ""
     female = False
+    sp, sex_known = {}, False
     if cls:
         sp = class_defaults(kf_dir, pkg, cls, ["MaleVoice", "FemaleVoice"])
-        voice_cls = sp.get("FemaleVoice") or sp.get("MaleVoice") or ""
         female = bool(sp.get("FemaleVoice")) and not sp.get("MaleVoice")
     src = entry.get("source") or ""
     if src.lower().endswith(".upl"):
@@ -619,6 +952,7 @@ def mod_info(kf_dir, entry):
             for l in open(os.path.join(kf_dir, "System", src), encoding="latin-1"):
                 if l.strip().lower().startswith("player=("):
                     female = _player_fields(l.strip()).get("sex", "").lower().startswith("f")
+                    sex_known = True
         except OSError:
             pass
     # the record's own script says it: PRE.Sex = "F"
@@ -627,10 +961,7 @@ def mod_info(kf_dir, entry):
         m = re.search(rb'PRE\.Sex\s*=\s*"(\w)', open(rec, "rb").read())
         if m:
             female = m.group(1).upper() == b"F"
-    try:
-        uax = voice_uax(kf_dir, voice_cls) if voice_cls else []
-    except Exception:  # noqa: BLE001
-        uax = []
+            sex_known = True
     bio = entry.get("bio") or ""
     sp_u = _u_path(kf_dir, name + "ModSP")
     if not bio and sp_u:                       # the Server Perks record keeps the biography
@@ -644,16 +975,35 @@ def mod_info(kf_dir, entry):
         m = re.search(rb'PRE\.Sex\s*=\s*"(\w)', open(sp_u, "rb").read())
         if m:
             female = m.group(1).upper() == b"F"
+            sex_known = True
+    # the species can name a voice for each sex: the character's own sex decides; without one, the voice
+    # that is not the game's stock one (a species often changes only one of the two)
+    male_v, female_v = sp.get("MaleVoice") or "", sp.get("FemaleVoice") or ""
+    is_stock = lambda v: v.split(".")[0].lower() in cm.STOCK_PACKAGES
+    if sex_known:
+        voice_cls = (female_v if female else male_v) or male_v or female_v
+    else:
+        voice_cls = next((v for v in (female_v, male_v) if v and not is_stock(v)), female_v or male_v)
+    try:
+        uax = voice_uax(kf_dir, voice_cls) if voice_cls else []
+    except Exception:  # noqa: BLE001
+        uax = []
     stock = voice_cls.split(".")[0].lower() in cm.STOCK_PACKAGES       # KF's own voice: not part of the mod
     sounds = os.path.join(kf_dir, "Sounds")
     have = {f.lower() for f in os.listdir(sounds)} if os.path.isdir(sounds) else set()
+    anims = os.path.join(kf_dir, "Animations")
+    have |= {f.lower() for f in os.listdir(anims) if f.lower().endswith(".ukx")} if os.path.isdir(anims) else set()
     # its own voicepack can't be found: the class or the .uax it names is gone (or renamed)
     voice_missing = bool(voice_cls) and not stock and (not uax or any(u.lower() not in have for u in uax))
     try:
         vgroup = voice_group(kf_dir, voice_cls) if voice_cls and not stock else ""
     except Exception:  # noqa: BLE001
         vgroup = ""
-    return {"name": name, "mesh": entry.get("mesh"), "uax": uax[0] if uax and not stock else None, "voice_missing": voice_missing,
+    # a package several characters share (neither <Name>Mod nor <Name>ModSP): its base name
+    package = ""
+    if pkg and not re.match(r"^(.+?)Mod(SP)?$", pkg) and pkg.lower() not in cm.STOCK_PACKAGES and _u_path(kf_dir, pkg):
+        package = pkg[:-2] if pkg.lower().endswith("sp") and _u_path(kf_dir, pkg[:-2]) else pkg
+    return {"name": name, "package": package, "mesh": entry.get("mesh"), "uax": uax[0] if uax and not stock else None, "voice_missing": voice_missing,
             "voice_group": vgroup,
             "voice_class": voice_cls, "female": female,
             "bio": bio, "species_pkg": pkg,
@@ -733,12 +1083,67 @@ def create_mod(kf_dir, job, log):
     """Both packages from one character: <Name>Mod (Species, SoundGroup, VoicePack) and
     <Name>ModSP (the same plus the PlayerRecordClass). .upl lines that use <Name>Mod are kept in step."""
     name = job["name"]
-    for mode in ("client", "serverperks"):
-        write_sources(kf_dir, dict(job, mode=mode), log)
-    compile_packages(kf_dir, [name + "Mod", name + "ModSP"], log)
-    for u in list_upls(kf_dir, name + "Mod"):
+    share = job.get("package")
+    if share:
+        lost = shared_check(kf_dir, share, name)
+        if lost:
+            restore_sources(kf_dir, share, log)
+            lost = shared_check(kf_dir, share, name)
+        if lost:
+            raise RuntimeError("%s and %sSP already hold %s, but their sources are not in %s\\Classes. "
+                               "Compiling now would drop them - put their .uc files there first."
+                               % (share, share, ", ".join(lost), share))
+    base = share or name + "Mod"
+    pkgs = [base, base + "SP" if share else name + "ModSP"]
+    with scratch_sources(kf_dir, pkgs, log):
+        for mode in ("client", "serverperks"):
+            write_sources(kf_dir, dict(job, mode=mode), log)
+        bad = check_sound_refs(kf_dir, pkgs)
+        if bad:
+            raise _sound_refs_error(bad)
+        compile_packages(kf_dir, pkgs, log)
+    for u in list_upls(kf_dir, base):
         if u["ours"]:
-            write_upl(kf_dir, u["file"], assign_fields(job, name + "Mod.%sSpecies" % name), log)
+            write_upl(kf_dir, u["file"], assign_fields(job, base + ".%sSpecies" % name), log)
+
+
+def create_collection(kf_dir, share, jobs, log, removed=()):
+    """Several characters into one <Share>.u (+ <Share>SP.u): all their sources are written, then one compile."""
+    with scratch_sources(kf_dir, [share, share + "SP"], log):
+        _create_collection(kf_dir, share, jobs, log, removed)
+
+
+def _create_collection(kf_dir, share, jobs, log, removed=()):
+    names = [j["name"] for j in jobs]
+    lost = shared_check(kf_dir, share, names)
+    if lost:
+        restore_sources(kf_dir, share, log)
+        lost = shared_check(kf_dir, share, names)
+    if lost:
+        raise RuntimeError("%s and %sSP already hold %s, but their sources are not in %s\\Classes. "
+                           "Compiling now would drop them - put their .uc files there first."
+                           % (share, share, ", ".join(lost), share))
+    gone = []
+    for ch in removed:                      # taken out of the collection: their sources go too
+        for pkg in (share, share + "SP"):
+            for suf in (".uc", "Species.uc", "VoicePack.uc", "SoundGroup.uc"):
+                f = os.path.join(kf_dir, pkg, "Classes", ch + suf)
+                if os.path.isfile(f):
+                    gone.append(f)
+    if gone:
+        _recycle(gone)
+        log("  removed from the collection: %s" % ", ".join(sorted(set(removed))))
+    for j in jobs:
+        for mode in ("client", "serverperks"):
+            write_sources(kf_dir, dict(j, mode=mode, package=share), log)
+    bad = check_sound_refs(kf_dir, [share, share + "SP"])
+    if bad:
+        raise _sound_refs_error(bad)
+    compile_packages(kf_dir, [share, share + "SP"], log)
+    for j in jobs:
+        for u in list_upls(kf_dir, share):
+            if u["ours"] and (u.get("species") or "").endswith("." + j["name"] + "Species"):
+                write_upl(kf_dir, u["file"], assign_fields(j, share + ".%sSpecies" % j["name"]), log)
 
 
 def assign_fields(job, species):
@@ -882,3 +1287,69 @@ def make_mod_folder(kf_dir, mode, entry, dest, log):
             fh.write("Type inside ServerPerks.ini\nCustomCharacters=%s.%s" % (pkg, cls))
         log("  readme.txt")
     return {"folder": root, "upls": upls}
+
+
+def _asset_copies(kf_dir, entry, copies, seen):
+    """The mesh, texture and voice packages a listed character uses, added once to `copies`."""
+    mesh_pkg = (entry.get("mesh") or "").split(".")[0]
+    tex_pkg = (entry.get("body") or "").split(".")[0]
+    for folder, ext, p in (("Animations", ".ukx", mesh_pkg), ("Textures", ".utx", tex_pkg)):
+        f = os.path.join(kf_dir, folder, p + ext)
+        if p and os.path.isfile(f) and f.lower() not in seen:
+            seen.add(f.lower()); copies.append((f, os.path.join(folder, p + ext)))
+    uax = mod_info(kf_dir, entry)["uax"]
+    f = os.path.join(kf_dir, "Sounds", uax) if uax else None
+    if f and os.path.isfile(f) and f.lower() not in seen:
+        seen.add(f.lower()); copies.append((f, os.path.join("Sounds", uax)))
+
+
+def make_client_folder(kf_dir, name, pairs, dest, log):
+    """<dest>\\KF_<name>\\<name>_KFMod for client side: the packages the characters need and one .upl per
+    vanilla slot they take over. pairs = [(upl file, listed character)]. The game's own .upl files are not changed."""
+    root = os.path.join(dest, "KF_" + name, name + "_KFMod")
+    copies, seen, fields = [], set(), []
+    for upl, entry in pairs:
+        sp = client_species(kf_dir, entry.get("species") or "")
+        pkg = sp.split(".")[0]
+        if not sp or "." not in sp or pkg.lower().endswith("modsp"):
+            raise RuntimeError("%s has no client-sided package yet - press Edit and Save to create it." % (entry.get("label") or entry.get("name")))
+        u = _u_path(kf_dir, pkg)
+        if u and u.lower() not in seen:
+            seen.add(u.lower()); copies.append((u, os.path.join("System", os.path.basename(u))))
+        _asset_copies(kf_dir, entry, copies, seen)
+        f = {"Mesh": entry["mesh"], "species": sp, "BodySkin": entry.get("body") or "",
+             "FaceSkin": entry.get("face") or entry.get("body") or ""}
+        if entry.get("portrait"):
+            f.update(Portrait=entry["portrait"], LockedPortrait=entry["portrait"])
+        fields.append((upl, f))
+    for folder in ("Animations", "Sounds", "System", "Textures"):
+        os.makedirs(os.path.join(root, folder), exist_ok=True)
+    for src, rel in copies:
+        shutil.copy2(src, os.path.join(root, rel))
+        log("  %s" % rel)
+    for upl, f in fields:
+        write_upl(kf_dir, upl, f, log, os.path.join(root, "System"))
+    return {"folder": root, "upls": [u for u, _ in fields]}
+
+
+def make_collection_server_folder(kf_dir, name, entries, dest, log):
+    """<dest>\\KF_<name>\\<name>_KFModSP for a character collection: <name>SP.u, the assets of every member and a readme."""
+    pkg = name + "SP"
+    u = _u_path(kf_dir, pkg)
+    if not u and entries:                       # a collection kept in one package: the one its species come from
+        u = _u_path(kf_dir, (entries[0].get("species") or "").split(".")[0])
+    if not u:
+        raise RuntimeError("System\\%s.u does not exist yet." % pkg)
+    root = os.path.join(dest, "KF_" + name, name + "_KFModSP")
+    copies, seen = [(u, os.path.join("System", os.path.basename(u)))], set()
+    for e in entries:
+        _asset_copies(kf_dir, e, copies, seen)
+    for folder in ("Animations", "Sounds", "System", "Textures"):
+        os.makedirs(os.path.join(root, folder), exist_ok=True)
+    for src, rel in copies:
+        shutil.copy2(src, os.path.join(root, rel))
+        log("  %s" % rel)
+    with open(os.path.join(root, "readme.txt"), "w", encoding="latin-1", newline="\r\n") as fh:
+        fh.write("Type inside ServerPerks.ini\n" + "\n".join("CustomCharacters=%s.%s" % (os.path.splitext(os.path.basename(u))[0], e.get("record") or base_name(e)) for e in entries))
+    log("  readme.txt")
+    return {"folder": root}

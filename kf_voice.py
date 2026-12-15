@@ -96,7 +96,7 @@ def sound_bytes(uax, name):
 
 def wav_info(data):
     """Duration and format problems (KF needs mono, 22050 Hz, 8-bit PCM)."""
-    out = {"seconds": 0.0, "problems": cm.wav_problems(data), "channels": 0, "bits": 0, "rate": 0}
+    out = {"seconds": 0.0, "problems": [], "channels": 0, "bits": 0, "rate": 0}
     try:
         if data[:4] == b"RIFF" and data[8:12] == b"WAVE":
             p, rate, ch, bits = 12, 0, 0, 0
@@ -227,7 +227,7 @@ def build_voicepack(name, groups, read_bytes, display_name, log=print, fname=Non
             key = p.lower()
             if key not in by_path:
                 data = read_bytes(p)
-                probs = [] if is_sound_ref(p) else cm.wav_problems(data)    # sounds from a .uax are already in game
+                probs = []                                                  # every WAV goes in as it is
                 if probs:
                     skipped.append((display_name(p), ", ".join(probs)))
                     by_path[key] = None
@@ -284,6 +284,28 @@ SLOTS = {
                        "EnemyBurnedToDeath", "SwitchToDBShotgun", "SwitchToDualHC", "SwitchToLAW", "SwitchToAxe"],
     "DeathSounds": "Death", "PainSounds": "Pain", "BreathingSound": "Pain",
 }
+
+
+def is_multi_set(u, slots):
+    """Does this voicepack hold several voices (voice groups)? Sub-packages are voice sets only when a slot
+    lives in more than one of them, or their groups carry a prefix (Aru_Help). Otherwise they are just
+    categories (Alerts, Directions ...) feeding one SoundGroup - the game's own layout."""
+    tmpl = {x.lower() for x in GROUPS}
+    canon_of = lambda g: slots.get(g) or stem_group(g + "_1") or g
+    seen, by_outer = set(), {}
+    for g in u["groups"]:
+        o = u["outer"].get(g) or ""
+        if o:
+            by_outer.setdefault(o, []).append(g)
+    for items in by_outer.values():
+        pref = [g for g in items if g.lower() not in tmpl and (re.match(r"^([^_]+)_(.+)$", g) or [0, 0, ""])[2].lower() in tmpl]
+        if len(pref) >= 2 and len(pref) * 2 >= len(items):          # a set named by a prefix, not one stray group
+            return True
+        mine = {canon_of(g) for g in items}
+        if mine & seen:
+            return True
+        seen |= mine
+    return False
 
 
 def _ci(v):

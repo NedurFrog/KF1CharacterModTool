@@ -108,7 +108,7 @@ def lewis_defaults(kf_dir):
     return out
 
 
-_SLEEVE_LIST_VERSION = 3
+_SLEEVE_LIST_VERSION = 4
 _SLEEVE_NAMES = {"hands_1stp_military_diff": "Corporal Lewis", "hands_1stp_riot_d": "Police Briar/Davin"}
 
 
@@ -154,7 +154,7 @@ def _scan_official_sleeves(kf_dir):
     u_files = {f.lower(): os.path.join(system, f) for f in os.listdir(system) if f.lower().endswith(".u")}
     by_ref = {}
     for fn in sorted(os.listdir(system), key=str.lower):
-        if not fn.lower().endswith(".upl"):
+        if not fn.lower().endswith(".upl") or fn.lower() in __import__("kf_paths").UNUSABLE_UPL:
             continue
         try:
             lines = open(os.path.join(system, fn), encoding="latin-1").read().splitlines()

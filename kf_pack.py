@@ -15,6 +15,7 @@ does not check out.
 import os
 import shutil
 import struct
+import time
 
 import kf_charmod as cm
 import kf_guid
@@ -653,6 +654,346 @@ def _utx_classes(utx, tex_pkg):
     return {("%s.%s" % (tex_pkg, pkg.path(k + 1))).lower(): pkg.class_name(e) for k, e in enumerate(pkg.exports)}
 
 
+# ----------------------------------------------------------------------------
+# a pack that keeps its textures inside the .ukx (no .utx): only what was edited is written
+# ----------------------------------------------------------------------------
+def _split_props(pkg, data):
+    """([(property name, its whole tag bytes)], what follows the closing None)."""
+    r, out = R(data), []
+    while True:
+        start = r.p
+        name = pkg.name(r.ci())
+        if name == "None":
+            return out, data[r.p:]
+        info = r.u8(); t = info & 0xF; si = (info >> 4) & 7; arr = info & 0x80
+        if t == 10:
+            r.ci()
+        size = FIXED.get(si)
+        if size is None:
+            size = r.u8() if si == 5 else r.u16() if si == 6 else r.i32()
+        if arr and t != 3:
+            b0 = r.u8()
+            if b0 >= 0x80:
+                r.bytes(1 if (b0 & 0xC0) == 0x80 else 3)
+        r.bytes(size)
+        out.append((name, data[start:r.p]))
+
+
+def _tag(pkg, name, kind, value):
+    head = compact(pkg.name_index(name))
+    if kind == "bool":
+        return head + bytes([0xD3 if value else 0x53, 0])
+    if kind == "byte":
+        return head + bytes([0x01, value & 0xFF])
+    payload = compact(value)
+    si, extra = _size_bytes(len(payload))
+    return head + bytes([5 | (si << 4)]) + extra + payload
+
+
+def _write_appended(pkg, path):
+    """The package with every original byte where it was: changed and new objects, and fresh tables,
+    go on the end - so the meshes and animations (which hold file positions) are not touched at all."""
+    h = pkg.h
+    for e in pkg.exports:               # dry run: new names / imports must exist before the tables are written
+        if "reencode" in e:
+            e["reencode"](0)
+    out = bytearray(pkg.b)
+    for e in pkg.exports:
+        if "reencode" in e:
+            start = len(out)
+            data = e["reencode"](start)
+            out += data
+            e["off"], e["size"] = start, len(data)
+    noff = len(out)
+    for s, fl in pkg.names:
+        raw = s.encode("latin-1") + b"\0"
+        out += compact(len(raw)) + raw + struct.pack("<I", fl)
+    ioff = len(out)
+    for i in pkg.imports:
+        out += compact(i["cpkg"]) + compact(i["cls"]) + struct.pack("<i", i["outer"]) + compact(i["name"])
+    eoff = len(out)
+    for e in pkg.exports:
+        out += compact(e["cls"]) + compact(e["sup"]) + struct.pack("<i", e["outer"]) + compact(e["name"])
+        out += struct.pack("<I", e["flags"]) + compact(e["size"]) + (compact(e["off"]) if e["size"] else b"")
+    struct.pack_into("<6i", out, 12, len(pkg.names), noff, len(pkg.exports), eoff, len(pkg.imports), ioff)
+    if struct.unpack_from("<i", out, 52)[0] >= 1:
+        struct.pack_into("<ii", out, 56 + 8 * (struct.unpack_from("<i", out, 52)[0] - 1), len(pkg.exports), len(pkg.names))
+    open(path, "wb").write(out)
+
+
+def save_internal(job, log=print):
+    """Writes the edits of one character into Animations\\<pack>.ukx. job["saved"] is the character as it
+    was loaded: only what differs from it is changed, so anything the tool does not show (a Specular
+    map, an animated sequence...) stays as it is."""
+    import re
+    import kf_vfs
+    import kf_defaults
+    import kf_gamedata
+    import kf_charbuild as cb
+    from kf_ukxmesh import read_mesh
+    from kf_utx import build_utx, extract_texture_dds, object_props, TEXTURE_FLAGS
+    kf, pack = cm.KF_DIR, job["pack_ukx"]
+    ukx = os.path.join(kf, "Animations", pack + ".ukx")
+    was = job.get("saved")
+    if job["mode"] != "save" or not was:
+        raise PackError("%s keeps its textures inside the .ukx: its characters can be edited, not added or removed" % pack)
+    if job["psk"] != was.get("psk") or abs(float(job.get("scale") or 0) - float(was.get("scale") or 0)) > 1e-6:
+        raise PackError("only textures and materials can be saved into %s, not the mesh or its scale" % pack)
+    old_slots = was.get("slots") or []
+    if len(old_slots) != len(job["slots"]):
+        raise PackError("the material slots changed - reopen the character")
+    pkg = Pkg(ukx)
+    if not any(pkg.class_name(e) == "Texture" for e in pkg.exports):
+        raise PackError("%s has no texture package and no textures of its own" % pack)
+    count = len(pkg.exports)
+    by_name = {pkg.name(e["name"]).lower(): k for k, e in enumerate(pkg.exports, 1)
+               if pkg.class_name(e) in MATERIAL_CLASSES | {"MaterialSequence"}}
+    # names the pack's character list (.u) points at: renaming or moving them would break it
+    listed = {}
+    for c in kf_gamedata.list_characters(kf):
+        if (c.get("mesh") or "").split(".")[0].lower() == pack.lower():
+            for key in ("body", "face", "portrait", "sleeves"):
+                ref = c.get(key)
+                if ref and ref.split(".")[0].lower() == pack.lower():
+                    listed[ref.split(".")[-1].lower()] = c.get("name") or c["mesh"].split(".")[1]
+    ident = lambda v: v
+    ident.identity = True
+
+    def cls_ref(name):
+        return _import(pkg, "Core", "Class", 0, name)
+
+    def chain(owner, group, name, clspkg, cls):
+        outer = _import(pkg, "Core", "Package", 0, owner)
+        for g in (group or "").split("."):
+            if g:
+                outer = _import(pkg, "Core", "Package", outer, g)
+        return _import(pkg, clspkg, cls, outer, name)
+
+    def group_export(name):
+        if not name:
+            return 0
+        gi = group_members(pkg, name)[0]
+        if gi:
+            return gi
+        pkg.exports.append({"cls": cls_ref("Package"), "sup": 0, "outer": 0, "name": pkg.name_index(name), "flags": 0x70004,
+                            "size": 1, "data": compact(pkg.name_index("None")), "off": 0, "reencode": None})
+        e = pkg.exports[-1]
+        e["reencode"] = lambda off, d=e["data"]: d
+        return len(pkg.exports)
+
+    def texture_object(name, data, flags):
+        src = Pkg(data=build_utx([(name, data, flags)]))
+        obj = next(e for e in src.exports if src.class_name(e) == "Texture")
+        nmap = lambda i: pkg.name_index(src.name(i), src.names[i][1])
+        omap = lambda v: 0 if not v else chain("Engine", "", src.obj_name(v), "Core", "Class")
+        # renumbered for this package straight away, so its properties can still be edited afterwards
+        data = reencode(src, obj["data"], 0, nmap, omap, True)
+        return dict(obj, data=data), lambda off: reencode(pkg, data, off, ident, ident, True)
+
+    added = {}
+
+    def unique(want):
+        base = name = re.sub(r"[^A-Za-z0-9_]", "_", os.path.splitext(want)[0]) or "Texture"
+        taken, n = {pkg.name(e["name"]).lower() for e in pkg.exports}, 2
+        while name.lower() in taken:
+            name, n = "%s%d" % (base, n), n + 1
+        return name
+
+    def new_texture(path, want, group="", flags=None):
+        if path not in added:
+            name = unique(want)
+            obj, enc = texture_object(name, kf_vfs.read_bytes(path), flags or {})
+            pkg.exports.append({"cls": cls_ref("Texture"), "sup": 0, "outer": group_export(group),
+                                "name": pkg.name_index(name), "flags": obj["flags"], "size": obj["size"],
+                                "data": obj["data"], "off": 0, "reencode": enc})
+            added[path] = len(pkg.exports)
+            by_name[name.lower()] = added[path]
+            log("  new texture %s" % name)
+        return added[path]
+
+    def own(path):                      # export number of a path that is an object of this package
+        if path and path.startswith(kf_vfs.GAME):
+            parts = path[len(kf_vfs.GAME):].split(".")
+            if parts[0].lower() == pack.lower():
+                return by_name.get(parts[-1].lower())
+        return None
+
+    def ref_of(path, want):
+        if not path:
+            return 0
+        game = kf_vfs.game_ref(path)
+        if game:
+            return chain(game["pkg"], game.get("group"), game["name"], game["clspkg"], game["cls"])
+        if own(path):
+            return own(path)
+        if path.startswith(kf_vfs.GAME):
+            parts = path[len(kf_vfs.GAME):].split(".")
+            src = kf_defaults.find_utx(kf, parts[0])
+            if not src or parts[0].lower() == pack.lower():
+                raise PackError("%s can't be found" % path)
+            other = Pkg(src)
+            for k, e in enumerate(other.exports, 1):
+                if other.name(e["name"]).lower() == parts[-1].lower() and other.class_name(e) in MATERIAL_CLASSES:
+                    full = other.path(k).split(".")
+                    return chain(parts[0], ".".join(full[:-1]), full[-1], "Engine", other.class_name(e))
+            raise PackError("%s can't be found" % path)
+        return new_texture(path, want)
+
+    def set_props(k, changes):
+        """changes: {property: (kind, value)}; a value of 0 / False removes the property."""
+        e = pkg.exports[k - 1]
+        texture = pkg.class_name(e) == "Texture"
+        props, tail = _split_props(pkg, e["data"])
+        data = b"".join(raw for n, raw in props if n not in changes)
+        data += b"".join(_tag(pkg, n, kind, int(v)) for n, (kind, v) in changes.items() if v)
+        data += compact(pkg.name_index("None")) + tail
+        e["data"] = data
+        e["reencode"] = (lambda off, d=data: reencode(pkg, d, off, ident, ident, True)) if texture else (lambda off, d=data: d)
+
+    def new_image(k, path):             # same object, same name (so whatever points at it still does)
+        e = pkg.exports[k - 1]
+        name = pkg.name(e["name"])
+        now = object_props(ukx, name)[1]
+        obj, enc = texture_object(name, kf_vfs.read_bytes(path), {f: True for f in TEXTURE_FLAGS if now.get(f)})
+        e["data"], e["reencode"] = obj["data"], enc
+        added[path] = k
+        log("  %s: new image" % name)
+
+    def is_file(path):
+        return bool(path) and not path.startswith(kf_vfs.GAME) and not kf_vfs.game_ref(path)
+
+    # --- images imported into the Texture Viewer ---
+    for t in job.get("imports") or []:
+        new_texture(t["path"], t.get("name") or kf_vfs.display_name(t["path"]), t.get("group") or "")
+    # --- the material slots ---
+    shader_props = {"opacity": "Opacity", "selfillum": "SelfIllumination", "selfillum_mask": "SelfIlluminationMask"}
+    comb_props = {"combine_op": ("CombineOperation", "byte"), "alpha_op": ("AlphaOperation", "byte"),
+                  "material2": ("Material2", "obj"), "mask": ("Mask", "obj"), "invert_mask": ("InvertMask", "bool"),
+                  "modulate2x": ("Modulate2X", "bool"), "modulate4x": ("Modulate4X", "bool")}
+    renames = []
+    for s, o in zip(job["slots"], old_slots):
+        name, cls, ocls = o["material"], s.get("cls"), o.get("cls")
+        sh, osh = s.get("shader") or {}, o.get("shader") or {}
+        cb_, ocb = s.get("combiner") or {}, o.get("combiner") or {}
+        flags, oflags = s.get("flags") or {}, o.get("flags") or {}
+        swapped = cls != ocls
+        edited = swapped or s.get("dds") != o.get("dds") or flags != oflags \
+            or (cls == "Shader" and sh != osh) or (cls == "Combiner" and cb_ != ocb)
+        if s["material"] != name:
+            renames.append((name, s["material"]))
+        if not edited:
+            continue
+        k = by_name.get(name.lower())
+        if not k:
+            raise PackError("%s is not stored in %s.ukx, so its changes can't be saved" % (name, pack))
+        e = pkg.exports[k - 1]
+        if swapped:
+            if {cls, ocls} != {"Shader", "Combiner"}:
+                raise PackError("%s: changing %s to %s can't be saved into a .ukx" % (name, ocls, cls))
+            e["cls"] = cls_ref(cls)
+            e["data"] = compact(pkg.name_index("None"))
+            osh, ocb = {}, {}
+        main = s.get("dds")
+        if cls in ("Shader", "Combiner"):
+            changes = {}
+            if swapped or main != o.get("dds"):
+                changes["Diffuse" if cls == "Shader" else "Material1"] = ("obj", ref_of(main, name + "_D"))
+            if cls == "Shader":
+                for key, prop in shader_props.items():
+                    if swapped or sh.get(key) != osh.get(key):
+                        changes[prop] = ("obj", ref_of(sh.get(key), name + prop))
+                if swapped or sh.get("output_blending") != osh.get("output_blending"):
+                    changes["OutputBlending"] = ("byte", int(sh.get("output_blending") or 0))
+                if swapped or sh.get("two_sided") != osh.get("two_sided"):
+                    changes["TwoSided"] = ("bool", bool(sh.get("two_sided")))
+            else:
+                for key, (prop, kind) in comb_props.items():
+                    if swapped or cb_.get(key) != ocb.get(key):
+                        v = cb_.get(key)
+                        changes[prop] = (kind, ref_of(v, name + prop) if kind == "obj" else int(v or 0))
+            set_props(k, changes)
+            log("  %s: %s" % (name, ", ".join(sorted(changes)) or "saved"))
+            holder = (added.get(main) or own(main)) if flags != oflags else None
+        else:
+            if main != o.get("dds"):
+                if not is_file(main):
+                    raise PackError("%s is a plain texture: it can get a new image, not point at another texture" % name)
+                new_image(k, main)
+            holder = k if flags != oflags else None
+        if flags != oflags:
+            if not holder:
+                raise PackError("%s: the texture options belong to a texture outside %s.ukx" % (name, pack))
+            set_props(holder, {f: ("bool", bool(flags.get(f))) for f in TEXTURE_FLAGS})
+    # --- portrait / first person sleeves: the pack's list names them, so the image is replaced in place ---
+    extras = was.get("extras") or {}
+    for label, now, before in (("portrait", job.get("portrait"), extras.get("portrait")),
+                               ("sleeves", job.get("sleeves"), extras.get("sleeves") if was.get("sleevesCustom") else None)):
+        if now == before or (label == "sleeves" and not now):
+            continue
+        k = own(before or (extras.get(label)))
+        if not k or not is_file(now):
+            raise PackError("the %s is named by the pack's .u: it can only get a new image of one stored in %s.ukx" % (label, pack))
+        new_image(k, now)
+    # --- renames and group moves made in the Texture Viewer ---
+    for path, new in (job.get("renames") or {}).items():
+        renames.append((path.split(".")[-1], new))
+    moves = [(p.split(".")[-1], g) for p, g in (job.get("moves") or {}).items()]
+
+    def movable(old):
+        k = by_name.get(old.lower())
+        if not k or k > count:
+            raise PackError("%s is not in %s.ukx" % (old, pack))
+        if old.lower() in listed:
+            raise PackError("%s is named by the character list (%s), so it can't be renamed or moved" % (old, listed[old.lower()]))
+        e = pkg.exports[k - 1]
+        e.setdefault("reencode", lambda off, d=e["data"], k=k: reencode(pkg, d, off, ident, ident, pkg.class_name(pkg.exports[k - 1]) == "Texture"))
+        return e
+
+    for old, group in moves:
+        e = movable(old)
+        e["outer"] = group_export(group)
+        log("  %s: moved to %s" % (old, group or "the top level"))
+    for old, new in renames:
+        e = movable(old)
+        new = re.sub(r"[^A-Za-z0-9_]", "_", new)
+        if new.lower() != old.lower() and any(pkg.name(x["name"]).lower() == new.lower() for x in pkg.exports):
+            raise PackError("%s already has something named %s" % (pack, new))
+        e["name"] = pkg.name_index(new)
+        log("  %s: renamed to %s" % (old, new))
+
+    changed = [e for e in pkg.exports if e.get("reencode")]
+    if not changed:
+        log("  nothing to save")
+        return []
+    before = Pkg(ukx)
+    tmp = ukx + ".tmp"
+    try:
+        _write_appended(pkg, tmp)
+        after = Pkg(tmp)
+        for k, e in enumerate(before.exports):
+            if "reencode" not in pkg.exports[k] and after.exports[k]["data"] != e["data"]:
+                raise PackError("another object changed while saving")
+        for e in after.exports:
+            if after.class_name(e) == "Texture" and e["size"]:
+                _split_props(after, e["data"])
+        cm.check_cancel()
+        guid = choose_guid(ukx, tmp, log) or kf_guid.read_guid(ukx)
+        kf_guid.restore_file(tmp, guid, log)
+        for tries in range(50, -1, -1):      # a thumbnail (or a virus scanner) may be reading it just now
+            try:
+                os.replace(tmp, ukx)
+                break
+            except PermissionError:
+                if not tries:
+                    raise PackError("%s.ukx is in use by another program (the editor or the game?)" % pack)
+                time.sleep(0.2)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    kf_vfs._mem.clear()
+    return [pack]
+
+
 def change_pack(job, log=print):
     """job: mode 'save' | 'add' | 'delete', pack_ukx (BACharacterPack01_A), tex_pkg
     (BACharacterPack01_T), character (its mesh / group name); for save / add also slots, portrait,
@@ -667,9 +1008,15 @@ def change_pack(job, log=print):
     mode, char = job["mode"], job["character"]
     ukx = os.path.join(kf, "Animations", job["pack_ukx"] + ".ukx")
     utx = os.path.join(kf, "Textures", job["tex_pkg"] + ".utx")
+    if not os.path.isfile(utx) and os.path.isfile(ukx) and mode == "save":
+        return save_internal(job, log)
+    fresh = mode == "add" and not os.path.exists(ukx) and not os.path.exists(utx)     # a new, empty pack gets its first character
     for p in (ukx, utx):
-        if not os.path.isfile(p):
+        if not fresh and not os.path.isfile(p):
             raise PackError("%s is not in your Killing Floor folder" % os.path.relpath(p, kf))
+    if fresh:
+        from kf_utx import build_utx
+        open(utx, "wb").write(build_utx([], []))
     tmpdir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "temp", "pack")
     saved = backup([ukx, utx], os.path.join(tmpdir, "backup"))
     import contextlib
@@ -677,7 +1024,7 @@ def change_pack(job, log=print):
     src_name = "CharModPackSrc.ukx"
     try:
         # --- read everything first (the packs are about to be rewritten) ---
-        names = [e[1] for e in package_index(ukx)[2] if e[0] == "SkeletalMesh"]
+        names = [e[1] for e in package_index(ukx)[2] if e[0] == "SkeletalMesh"] if os.path.isfile(ukx) else []
         if mode != "add" and char not in names:
             raise PackError("%s is not in %s" % (char, job["pack_ukx"]))
         if mode == "add" and char.lower() in (n.lower() for n in names):
@@ -768,13 +1115,16 @@ def change_pack(job, log=print):
             finally:
                 if os.path.exists(built):
                     os.remove(built)
-            if sorted(got) != want:
+            if sorted(n.lower() for n in got) != [n.lower() for n in want]:      # UCC may re-case a name the engine already knows (KrisS -> KRISS)
                 if os.path.exists(tmp):
                     os.remove(tmp)
                 raise PackError("UCC built %s instead of %s" % (", ".join(got), ", ".join(want)))
             for n in others:                      # the others must come out exactly as they went in
                 now = mesh_signature(tmp, n)
-                if now != sigs[n]:
+                # the scan is a heuristic: a few bytes can look like a small array in one file and not in the other
+                # (it depends on the pack's name and offsets), so only arrays of real size are compared
+                big = lambda sig: [x for x in sig if x[0] * x[1] >= 2048]
+                if now[1] != sigs[n][1] or big(now[0]) != big(sigs[n][0]):
                     os.remove(tmp)
                     (old_sig, old_mats), (new_sig, new_mats) = sigs[n], now
                     why = []
@@ -809,8 +1159,12 @@ def change_pack(job, log=print):
         return result
     except Exception:
         restore(saved)
+        if fresh:                                  # nothing was there before: nothing stays
+            for p in (ukx, ukx + ".tmp", utx):
+                if os.path.exists(p):
+                    os.remove(p)
         kf_vfs._mem.clear()
-        log("  restored %s and %s from the backup" % (os.path.basename(ukx), os.path.basename(utx)))
+        log("  restored %s and %s from the backup" % (os.path.basename(ukx), os.path.basename(utx)) if not fresh else "  the new pack was not created")
         raise
     finally:
         stack.close()

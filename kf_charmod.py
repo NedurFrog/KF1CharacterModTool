@@ -37,8 +37,8 @@ import uuid
 # ----------------------------------------------------------------------------
 # Paths - edit these if your folders move
 # ----------------------------------------------------------------------------
-KF_DIR = r"D:\Program Files (x86)\Steam\steamapps\common\KillingFloor"
-MODDING_DIR = r"E:\Work\3D\KFModding"
+KF_DIR = ""                                        # found at start-up (Steam), or chosen by the user
+MODDING_DIR = os.path.expanduser("~")             # only where file dialogs start; nothing is read from it
 TEMPLATE_DIR = os.path.join(MODDING_DIR, "Template")
 # Default sounds folder when --sounds is not given ({name} = character name)
 DEFAULT_SOUNDS = os.path.join(MODDING_DIR, "KF_{name}", "Sounds")
@@ -380,11 +380,7 @@ def cmd_voice(a):
             skipped.append((f, "name has spaces or special characters (use only letters, digits, _)"))
             continue
         data = open(full, "rb").read()
-        probs = wav_problems(data)
-        if probs:
-            skipped.append((f, ", ".join(probs)))
-            continue
-        obj = stem
+        obj = stem                                          # any WAV goes in as it is
         if obj.lower() in used:
             skipped.append((f, "duplicate name (same as another file, ignoring upper/lower case)"))
             continue

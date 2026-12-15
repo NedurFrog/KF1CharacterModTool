@@ -25,6 +25,7 @@ import kf_anim                   # noqa: E402
 import kf_uiart                  # noqa: E402
 import kf_defaults               # noqa: E402
 import kf_gamedata               # noqa: E402
+import kf_meshexport             # noqa: E402
 import kf_ukxmesh                # noqa: E402
 import kf_vfs                    # noqa: E402
 import kf_voice                  # noqa: E402
@@ -32,8 +33,6 @@ import kf_compile                # noqa: E402
 
 MAX_TRIANGLES = 50000
 
-# reference soldier for Preview (UModel export of KF_Soldier_Trip.British_Soldier1)
-SOLDIER_PSK = r"D:\KFModding\UEViewer\UmodelExport\KF_Soldier_Trip\SkeletalMesh\British_Soldier1.psk"
 
 
 def setup_paths():
@@ -153,8 +152,7 @@ class Api:
     def soldier_preview(self):
         """British_Soldier1 (UModel export) wearing Corporal Lewis's skins, for the size comparison."""
         st = kf_paths.load_settings()
-        cands = [st.get("soldier_psk"), SOLDIER_PSK,
-                 os.path.join(cm.MODDING_DIR, "Template", "KF_Soldier_Trip", "SkeletalMesh", "British_Soldier1.psk")]
+        cands = [st.get("soldier_psk")]            # the game's own KF_Soldier_Trip.ukx is read first (above)
         path = None
         game = os.path.join(cm.KF_DIR or "", "Animations", "KF_Soldier_Trip.ukx")
         if os.path.isfile(game):
@@ -165,7 +163,7 @@ class Api:
                 path = None
         path = path or next((c for c in cands if c and os.path.isfile(c)), None)
         if not path:
-            return {"need_pick": True, "expected": SOLDIER_PSK}
+            return {"need_pick": True, "expected": "British_Soldier1.psk"}
         g = self.load_psk(path)
         if g.get("error"):
             return g
@@ -226,6 +224,14 @@ class Api:
         proj = kf_paths.load_project(entry["name"]) or {}
         psk = proj.get("psk") if proj.get("psk") and not kf_vfs.is_virtual(proj["psk"]) and os.path.isfile(proj["psk"]) else None
         mesh_error = None
+        if entry.get("has_ukx"):
+            pkg, mesh = entry["mesh"].split(".", 1)
+            try:
+                err = kf_gamedata.mesh_rig_error(os.path.join(kf, "Animations", pkg + ".ukx"), mesh)
+            except Exception:  # noqa: BLE001
+                err = None                               # unreadable: reported below
+            if err:
+                return {"error": err}
         if not psk and entry.get("has_ukx"):
             try:
                 psk = kf_vfs.mesh(os.path.join(kf, "Animations", entry["mesh"].split(".")[0] + ".ukx"),
@@ -413,7 +419,7 @@ class Api:
         if not os.path.isfile(ukx):
             return {"error": "Animations\\%s is missing" % fn}
         path = kf_vfs.mesh(ukx, w["mesh"])
-        g = self.load_psk(path)
+        g = self._load_psk(path)
         if g.get("error"):
             return g
         mesh = kf_ukxmesh.read_mesh(ukx, w["mesh"])
@@ -459,7 +465,7 @@ class Api:
         ukx = os.path.join(cm.KF_DIR or "", "Animations", self.WEAPON3RD_UKX)
         if not os.path.isfile(ukx):
             return {"error": "Animations\\%s is missing" % self.WEAPON3RD_UKX}
-        g = self.load_psk(kf_vfs.mesh(ukx, name))
+        g = self._load_psk(kf_vfs.mesh(ukx, name))
         if g.get("error"):
             return g
         mesh = kf_ukxmesh.read_mesh(ukx, name)
@@ -484,22 +490,23 @@ class Api:
 
     # -- export a first-person weapon mesh (.psk) or one of its animations (.psa), like UE Explorer ------------------
     @staticmethod
-    def _psa_bytes(seq, mesh_bones):
-        """One sequence of a MeshAnimation as an ActorX .psa (sampled at every frame)."""
+    def _psa_bytes(seqs, mesh_bones):
+        """Sequences of a MeshAnimation as one ActorX .psa (sampled at every frame)."""
         import bisect
-        names = list(seq["bones"])
-        nb, frames = len(names), max(1, int(seq["frames"]))
+        names = list({n.lower(): n for seq in seqs for n in seq["bones"]}.values())
+        nb = len(names)
         by = {b[0].lower(): (i, b) for i, b in enumerate(mesh_bones)}
         idx = {n.lower(): i for i, n in enumerate(names)}
 
         def chunk(cid, size, items):
             return cid.encode().ljust(20, b"\0") + struct.pack("<3i", 0x1E83B9, size, len(items)) + b"".join(items)
 
-        vb = []
+        vb, rest = [], []
         for n in names:
             hit = by.get(n.lower())
             par = idx.get(mesh_bones[hit[1][1]][0].lower(), 0) if hit and hit[1][1] != hit[0] and hit[1][1] < len(mesh_bones) else 0
             q, pos = (hit[1][3], hit[1][4]) if hit else ((0, 0, 0, 1), (0, 0, 0))
+            rest.append(((q[0], -q[1], q[2], -q[3]), (pos[0], -pos[1], pos[2])))   # for bones a sequence leaves alone
             vb.append(n.encode("latin-1")[:63].ljust(64, b"\0") + struct.pack("<3i", 0, 0, par)
                       + struct.pack("<4f", q[0], -q[1], q[2], -q[3]) + struct.pack("<3f", pos[0], -pos[1], pos[2])
                       + struct.pack("<4f", 0, 0, 0, 0))
@@ -510,9 +517,6 @@ class Api:
             if 0 <= p0 < nb and p0 != i:
                 kids[p0] += 1
         vb = [v[:68] + struct.pack("<i", kids[i]) + v[72:] for i, v in enumerate(vb)]
-        rate = float(seq["rate"] or 30.0)
-        info = seq["name"].encode("latin-1")[:63].ljust(64, b"\0") + b"\0" * 64 + struct.pack(
-            "<4i3f3i", nb, 0, 0, frames * nb, 1.0, float(frames), rate, 0, 0, frames)
 
         def sample(vals, times, dim, f):
             n = len(vals) // dim
@@ -534,66 +538,82 @@ class Api:
                 return [x / m for x in r]
             return [x + (y - x) * a for x, y in zip(v0, v1)]
 
-        keys = []
-        tr = seq["tracks"]
-        for f in range(frames):
-            for b in range(nb):
-                t = tr[b] if b < len(tr) else {"q": [0, 0, 0, 1], "p": [0, 0, 0], "t": []}
-                nq, npos = len(t["q"]) // 4, len(t["p"]) // 3
-                tq = t["t"] if len(t["t"]) == nq else list(range(nq))
-                tp = t["t"] if len(t["t"]) == npos else list(range(npos))
-                q = sample(t["q"], tq, 4, f) if nq else [0, 0, 0, 1]
-                p = sample(t["p"], tp, 3, f) if npos else [0, 0, 0]
-                keys.append(struct.pack("<3f4ff", *p, *q, 1.0))
-        return (chunk("ANIMHEAD", 0, []) + chunk("BONENAMES", 120, vb) + chunk("ANIMINFO", 168, [info])
+        infos, keys, first = [], [], 0
+        for seq in seqs:
+            frames = max(1, int(seq["frames"]))
+            infos.append(seq["name"].encode("latin-1")[:63].ljust(64, b"\0") + b"\0" * 64 + struct.pack(
+                "<4i3f3i", nb, 0, 0, frames * nb, 1.0, float(frames), float(seq["rate"] or 30.0), 0, first, frames))
+            first += frames
+            tr = {n.lower(): t for n, t in zip(seq["bones"], seq["tracks"])}
+            for f in range(frames):
+                for b, n in enumerate(names):
+                    t = tr.get(n.lower()) or {"q": [], "p": [], "t": []}
+                    nq, npos = len(t["q"]) // 4, len(t["p"]) // 3
+                    tq = t["t"] if len(t["t"]) == nq else list(range(nq))
+                    tp = t["t"] if len(t["t"]) == npos else list(range(npos))
+                    q = sample(t["q"], tq, 4, f) if nq else rest[b][0]
+                    p = sample(t["p"], tp, 3, f) if npos else rest[b][1]
+                    keys.append(struct.pack("<3f4ff", *p, *q, 1.0))
+        return (chunk("ANIMHEAD", 0, []) + chunk("BONENAMES", 120, vb) + chunk("ANIMINFO", 168, infos)
                 + chunk("ANIMKEYS", 32, keys))
 
-    def fp_export(self, kind, cls, name=None):
-        """Save dialog, then the first-person weapon mesh as .psk (kind 'psk') or one animation as .psa (kind 'psa')."""
+    def fp_export(self, kind, cls):
+        """Save dialog, then the first-person weapon mesh (kind 'mesh': .psk, .fbx or .obj, as chosen in the dialog)
+        or all its animations as one .psa (kind 'psa')."""
         w = self._fp_entry(cls)
         if not w:
             return {"error": "weapon catalog is missing"}
+        ukx = os.path.join(cm.KF_DIR or "", "Animations", w["ukx"] + ".ukx")
         try:
-            if kind == "psk":
-                data = kf_vfs.read_bytes(kf_vfs.mesh(os.path.join(cm.KF_DIR or "", "Animations", w["ukx"] + ".ukx"), w["mesh"]))
-                base = w["mesh"]
-            else:
-                seq = self.fp_anim(name, cls)
-                if seq.get("error"):
-                    return seq
-                mesh = kf_ukxmesh.read_mesh(os.path.join(cm.KF_DIR or "", "Animations", w["ukx"] + ".ukx"), w["mesh"])
-                data = self._psa_bytes(seq, mesh["bones"])
-                base = seq["name"]
+            mesh = kf_ukxmesh.read_mesh(ukx, w["mesh"])
+            if kind == "psa":
+                anims = kf_gamedata.MeshAnims(ukx, w["anim"])
+                data = self._psa_bytes([anims.get(n) for n in anims.seqs], mesh["bones"])
         except Exception as e:  # noqa: BLE001
             return {"error": str(e)}
-        base = re.sub(r'[<>:"/\\|?*]', "_", base or "export")
+        if kind == "psa":
+            types = (("ActorX animation", "psa"),)
+        else:
+            types = (("ActorX mesh", "psk"), ("FBX mesh", "fbx"), ("Wavefront mesh", "obj"))
+        base = re.sub(r'[<>:"/\\|?*.]', "_", w["anim" if kind == "psa" else "mesh"] or "export")
         start = self._last_dir.get("export") or HERE
         if not os.path.isdir(start):
             start = HERE
-        label = "ActorX mesh (*.psk)" if kind == "psk" else "ActorX animation (*.psa)"
         try:
+            # the name has no extension, so the dialog adds the one of the format picked in it
             if self._window is not None:
                 import webview
                 FD = getattr(webview, "FileDialog", None)
                 mode = FD.SAVE if FD else webview.SAVE_DIALOG
-                res = self._window.create_file_dialog(mode, directory=start, save_filename=base + "." + kind, file_types=(label,))
+                res = self._window.create_file_dialog(mode, directory=start, save_filename=base,
+                                                      file_types=tuple("%s (*.%s)" % t for t in types))
                 path = (res[0] if res else None) if isinstance(res, (list, tuple)) else res
             else:
                 import tkinter
                 from tkinter import filedialog
                 root = tkinter.Tk(); root.withdraw(); root.attributes("-topmost", True)
-                path = filedialog.asksaveasfilename(initialdir=start, initialfile=base + "." + kind)
+                path = filedialog.asksaveasfilename(initialdir=start, initialfile=base, defaultextension="." + types[0][1],
+                                                    filetypes=[(t, "*." + x) for t, x in types])
                 root.destroy()
         except Exception as e:  # noqa: BLE001
             return {"error": str(e)}
         if not path:
             return {"path": None}
-        if not path.lower().endswith("." + kind):
-            path += "." + kind
+        ext = os.path.splitext(path)[1][1:].lower()
+        if ext not in [x for _, x in types]:
+            ext = types[0][1]
+            path += "." + ext
         try:
-            with open(path, "wb") as fh:
-                fh.write(data)
-        except OSError as e:
+            if ext == "obj":
+                kf_meshexport.write_obj(mesh, path)
+            else:
+                if ext == "psk":
+                    data = kf_ukxmesh.psk_bytes(mesh)
+                elif ext == "fbx":
+                    data = kf_meshexport.fbx_bytes(mesh, base)
+                with open(path, "wb") as fh:
+                    fh.write(data)
+        except Exception as e:  # noqa: BLE001
             return {"error": str(e)}
         self._last_dir["export"] = os.path.dirname(path)
         return {"path": path}
@@ -632,12 +652,42 @@ class Api:
         "KFPlayerSound kfportal_snd KFWeaponSound Miscsounds PatchSounds ProjectileSounds ROMenuSounds "
         "Steamland_SND SummerBoardwalkDialogue Vehicle_Engines Vehicle_Weapons WoodBreakFX").split()}
 
+    # Killing Floor's own character voicepacks: they can be opened and listened to, never saved, renamed or deleted
+    OFFICIAL_VOICE = {"kf_darvoice.uax", "kf_femalevoiceone.uax", "kf_malevoiceone.uax", "kf_malevoicetwo.uax",
+                      "kf_mumblevoice.uax"}
+
+    def _is_official_voice(self, fname):
+        f = (fname or "").lower()
+        return f in self.OFFICIAL_UAX or f in self.OFFICIAL_VOICE
+
     def voice_uax_list(self):
         folder = os.path.join(cm.KF_DIR or "", "Sounds")
         if not os.path.isdir(folder):
             return []
         return sorted((f for f in os.listdir(folder)
-                       if f.lower().endswith(".uax") and f.lower() not in self.OFFICIAL_UAX), key=str.lower)
+                       if f.lower().endswith(".uax") and f.lower() not in self.OFFICIAL_UAX), key=str.lower) \
+            + self._ukx_voices()
+
+    _UKX_VOICE = {}                                 # (path, time, size) -> has sound groups
+
+    def _ukx_voices(self):
+        """Mods that keep their voice lines inside the mesh package (the game's own are never opened)."""
+        folder = os.path.join(cm.KF_DIR or "", "Animations")
+        out = []
+        for f in os.listdir(folder) if os.path.isdir(folder) else []:
+            if not f.lower().endswith(".ukx") or kf_compile.is_official_ukx(f[:-4]):
+                continue
+            path = os.path.join(folder, f)
+            try:
+                st = os.stat(path)
+                sig = (path, st.st_mtime, st.st_size)
+                if sig not in self._UKX_VOICE:
+                    self._UKX_VOICE[sig] = any(e[0] == "SoundGroup" for e in kf_ukxmesh.package_index(path)[2])
+                if self._UKX_VOICE[sig]:
+                    out.append(f)
+            except Exception:  # noqa: BLE001
+                pass
+        return sorted(out, key=str.lower)
 
     def _line(self, path):
         try:
@@ -652,7 +702,7 @@ class Api:
 
     def voice_load_uax(self, fname):
         """Sounds and sound groups of Sounds\\<fname>, as voicelines + assignments."""
-        uax = os.path.join(cm.KF_DIR, "Sounds", fname)
+        uax = os.path.join(cm.KF_DIR, "Animations" if fname.lower().endswith(".ukx") else "Sounds", fname)
         try:
             u = kf_voice.read_uax(uax)
         except Exception as e:  # noqa: BLE001
@@ -675,6 +725,10 @@ class Api:
                 if m and m.group(2).lower() in tmpl:
                     shown, p = tmpl[m.group(2).lower()], m.group(1)
             pref.setdefault(o, []).append((g, shown, p))
+        multi = kf_voice.is_multi_set(u, slots)
+        if not multi:
+            plain += [it for items in pref.values() for it in items]
+            pref = {}
 
         def conv(items):
             canon = {g: slots.get(shown) or kf_voice.stem_group(shown + "_1") or shown for g, shown, _ in items}
@@ -692,14 +746,18 @@ class Api:
             g2, o2 = conv(items)
             ps = [p for _, _, p in items]
             vsets[o] = {"groups": g2, "objects": o2, "prefix": max(set(ps), key=ps.count)}
-        return {"lines": [{"path": ref(n), "name": n, "seconds": None, "problems": [], "vg": u["sound_outer"].get(n, "")} for n in u["sounds"]],
-                "groups": groups, "objects": objects, "vsets": vsets}
+        return {"lines": [{"path": ref(n), "name": n, "seconds": None, "problems": [], "vg": u["sound_outer"].get(n, "") if vsets else "",
+                           "cat": u["sound_outer"].get(n, "")} for n in u["sounds"]],
+                "cats": sorted({o for o in u["outer"].values() if o}, key=str.lower) if not vsets else [],
+                "groups": groups, "objects": objects, "vsets": vsets, "official": self._is_official_voice(fname)}
 
     def voice_rename(self, old, new):
         """Renames a voicepack file inside Sounds."""
         if not re.match(r"^[A-Za-z][A-Za-z0-9_]*\.uax$", new or ""):
             return {"error": "Use letters, digits and _ only, starting with a letter."}
         folder = os.path.join(cm.KF_DIR or "", "Sounds")
+        if self._is_official_voice(old):
+            return {"error": "Official voicepacks can not be edit and saved as it might make the game unstable."}
         po, pn = os.path.join(folder, os.path.basename(old or "")), os.path.join(folder, new)
         if not os.path.isfile(po):
             return {"error": "%s is not in your Sounds folder." % old}
@@ -729,6 +787,8 @@ class Api:
 
     def voice_delete(self, fname):
         path = os.path.join(cm.KF_DIR or "", "Sounds", os.path.basename(fname or ""))
+        if fname and self._is_official_voice(fname):
+            return {"error": "Official voicepacks can not be edit and saved as it might make the game unstable."}
         if not fname or not os.path.isfile(path):
             return {"error": "%s is not in your Sounds folder." % fname}
         try:
@@ -772,6 +832,11 @@ class Api:
 
     def voice_build(self, name, groups, fname=None, objects=None, names=None):
         """Writes KF_<name>Voice.uax - or `fname` (a .uax in Sounds) when saving the one being edited."""
+        if fname and self._is_official_voice(fname):
+            return {"error": "Official voicepacks can not be edit and saved as it might make the game unstable."}
+        if fname and fname.lower().endswith(".ukx"):
+            return {"error": "The voice lines inside %s can be listened to but not saved back. "
+                             "Use Add New to make a .uax voicepack." % fname}
         if fname and not re.match(r"^[A-Za-z][A-Za-z0-9_]*\.uax$", fname):
             return {"error": "%s is not a valid package name: use letters, digits and _, starting with a letter, ending in .uax" % fname}
         if not fname and not re.match(r"^[A-Za-z][A-Za-z0-9_]*$", name or ""):
@@ -885,8 +950,11 @@ class Api:
         try:
             tex = self._tex_pkg_of(pack)
             utx = os.path.join(cm.KF_DIR, "Textures", tex + ".utx")
-            if not os.path.isfile(utx):
-                return {"items": []}
+            internal = not os.path.isfile(utx)
+            if internal:                        # a mod that keeps its textures inside the mesh package
+                tex, utx = pack, os.path.join(cm.KF_DIR, "Animations", pack + ".ukx")
+                if not os.path.isfile(utx):
+                    return {"items": []}
             st = os.stat(utx)
             sig = (utx, st.st_mtime_ns, st.st_size)
             if sig not in self._UTX_MEM:
@@ -901,20 +969,144 @@ class Api:
                                       "cls": cls, "group": ".".join(parts[:-1]), "name": parts[-1]})
                 self._UTX_MEM.clear()
                 self._UTX_MEM[sig] = items
-            return {"items": self._UTX_MEM[sig]}
+            return {"items": self._UTX_MEM[sig], "internal": internal, "tex": tex}
         except Exception as e:  # noqa: BLE001
             return {"items": [], "error": str(e)}
+
+    def pack_usage(self, pack):
+        """{"package|name" (lower case): [mesh names]} - which models of a pack reference each texture,
+        shader and combiner, following materials down to their textures."""
+        import kf_pack
+        try:
+            kf = cm.KF_DIR
+            ukx = os.path.join(kf, "Animations", pack + ".ukx")
+            if not os.path.isfile(ukx):
+                return {"usage": {}}
+            own = {}
+            for _, name, tp in mesh_materials(ukx):
+                if tp:
+                    own.setdefault(name.lower(), tp + "." + name)
+            records = [c for c in kf_gamedata.list_characters(kf) if c["mesh"].split(".")[0].lower() == pack.lower()]
+            opened, refs_of = {}, {}                        # package -> (Pkg, objects by name); ref -> the refs it holds
+
+            def holds(ref):
+                key = ref.lower()
+                if key not in refs_of:
+                    refs_of[key] = []
+                    pkg = ref.split(".")[0]
+                    if pkg.lower() not in opened:
+                        path = kf_defaults.find_utx(kf, pkg)
+                        try:
+                            pk = kf_pack.Pkg(path) if path else None
+                        except Exception:  # noqa: BLE001
+                            pk = None
+                        by = {pk.path(n).lower(): e for n, e in enumerate(pk.exports, 1)} if pk else {}
+                        opened[pkg.lower()] = (pk, by, {k.rsplit(".", 1)[-1]: e for k, e in by.items()})
+                    pk, by, named = opened[pkg.lower()]
+                    e = pk and (by.get(key.split(".", 1)[-1]) or named.get(key.rsplit(".", 1)[-1]))
+                    if e and pk.class_name(e) == "MaterialSequence":
+                        refs_of[key] = [pkg + "." + r if r.lower() in by else r for r in self._sequence_refs(pk, e)]
+                    elif e and pk.class_name(e) not in ("Texture", "SkeletalMesh"):
+                        # a reference to the package's own object comes without the package's name
+                        refs_of[key] = [pkg + "." + r if r.lower() in by else r for _, r in kf_pack._refs(pk, e)
+                                        if r.lower() in by or "." in r]
+                return refs_of[key]
+
+            usage = {}
+            for mesh in (e[1] for e in kf_ukxmesh.package_index(ukx)[2] if e[0] == "SkeletalMesh"):
+                try:
+                    if kf_gamedata.mesh_rig_error(ukx, mesh):
+                        continue
+                    mats = kf_ukxmesh.mesh_header_materials(ukx, mesh)
+                except Exception:  # noqa: BLE001
+                    continue
+                mine = [c for c in records if c["mesh"].split(".", 1)[1].lower() == mesh.lower()] or [{}]
+                todo = []
+                for c in mine:
+                    skins = [c.get("body"), c.get("face")]
+                    todo += [skins[i] if i < 2 and skins[i] else own.get(m.lower()) for i, m in enumerate(mats)]
+                    todo += [c.get("portrait"), c.get("sleeves")]
+                seen = set()
+                while todo:
+                    ref = todo.pop()
+                    if not ref or ref.lower() in seen:
+                        continue
+                    seen.add(ref.lower())
+                    parts = ref.split(".")
+                    usage.setdefault((parts[0] + "|" + parts[-1]).lower(), set()).add(mesh)
+                    todo += holds(ref)
+            return {"usage": {k: sorted(v) for k, v in usage.items()}}
+        except Exception as e:  # noqa: BLE001
+            return {"usage": {}, "error": str(e)}
+
+    @staticmethod
+    def _sequence_refs(pk, e):
+        """The frames of a MaterialSequence: they sit inside its SequenceItems array, one level deeper
+        than the ordinary properties."""
+        import kf_pack
+        r, out = kf_pack.R(e["data"]), []
+
+        def block(depth):
+            while True:
+                name = pk.name(r.ci())
+                if name == "None":
+                    return
+                info = r.u8(); t = info & 0xF; si = (info >> 4) & 7; arr = info & 0x80
+                if t == 10:
+                    r.ci()
+                size = kf_pack.FIXED.get(si)
+                if size is None:
+                    size = r.u8() if si == 5 else r.u16() if si == 6 else r.i32()
+                if arr and t != 3:
+                    b0 = r.u8()
+                    if b0 >= 0x80:
+                        r.bytes(1 if (b0 & 0xC0) == 0x80 else 3)
+                if t == 9 and name == "SequenceItems" and not depth:
+                    for _ in range(r.ci()):
+                        block(1)
+                    continue
+                v = r.bytes(size)
+                if t == 5:
+                    ref = kf_pack.R(v).ci()
+                    if ref:
+                        out.append(pk.path(ref))
+
+        try:
+            block(0)
+        except Exception:  # noqa: BLE001
+            pass
+        return out
+
+    def material_info(self, ref):
+        """One game shader / combiner as the Detail panel shows it."""
+        try:
+            kf = cm.KF_DIR
+            out = {"material": ref.split(".")[-1], "dds": None}
+            path = kf_vfs.game(ref)
+            if kf_vfs.exists(path):
+                out["dds"] = path
+            out.update(self._material_from_game(kf, ref, [], ref))
+            return out
+        except Exception as e:  # noqa: BLE001
+            return {"error": str(e)}
 
     def _tex_pkg_of(self, pack):
         """The texture package a character pack's meshes use (BACharacterPack01_A -> BACharacterPack01_T)."""
         import kf_pack
+        derived = re.sub(r"_A$", "", pack, flags=re.I) + "_T"
+        ukx = os.path.join(cm.KF_DIR, "Animations", pack + ".ukx")
         try:
+            # a mod with its textures inside the .ukx has no texture package of its own (a mesh of it may
+            # still borrow from a game one, which must never be taken for the pack's)
+            if not os.path.isfile(os.path.join(cm.KF_DIR, "Textures", derived + ".utx")) and \
+                    any(e[0] == "Texture" for e in kf_ukxmesh.package_index(ukx)[2]):
+                return derived
             for path in kf_pack.mesh_material_paths(os.path.join(cm.KF_DIR, "Animations", pack + ".ukx")).values():
                 if path and path.count(".") >= 2 and os.path.isfile(os.path.join(cm.KF_DIR, "Textures", path.split(".")[0] + ".utx")):
                     return path.split(".")[0]
         except Exception:  # noqa: BLE001
             pass
-        return re.sub(r"_A$", "", pack, flags=re.I) + "_T"
+        return derived
 
     def pack_move(self, job):
         """Merge: every character of Animations\\<src>.ukx moves into <dst>.ukx (textures into its .utx),
@@ -1301,6 +1493,26 @@ class Api:
         return path
 
     def load_psk(self, path, fresh=False):
+        """A character mesh the user loads: refused unless it has the KF character skeleton."""
+        try:
+            if path.lower().endswith(".ukx"):            # the package's first mesh that is a character
+                meshes = [e[1] for e in kf_ukxmesh.package_index(path)[2] if e[0] == "SkeletalMesh"]
+                hit = next((m for m in meshes if not kf_gamedata.mesh_rig_error(path, m)), None)
+                if meshes and not hit:
+                    return {"error": "%s has no mesh with the Killing Floor character skeleton."
+                            % os.path.basename(path), "no_rig": True}
+                if hit:
+                    path = kf_vfs.mesh(path, hit)
+        except Exception as e:  # noqa: BLE001
+            return {"error": str(e)}
+        g = self._load_psk(path, fresh)
+        if g.get("error"):
+            return g
+        label = path.rsplit("|", 1)[-1] if kf_vfs.is_virtual(path) else os.path.basename(path)
+        err = kf_gamedata.rig_error(label, [b["name"] for b in g["bones"]])
+        return {"error": err, "no_rig": True} if err else g
+
+    def _load_psk(self, path, fresh=False):
         try:
             if fresh:
                 kf_vfs.forget(path)                 # Reimport: read the file again, not the copy in memory
@@ -1435,7 +1647,7 @@ class Api:
             from PIL import Image
             img = Image.open(io.BytesIO(kf_vfs.read_bytes(path))).convert("RGBA")
             buf = io.BytesIO()
-            img.save(buf, "PNG")
+            img.save(buf, "PNG", compress_level=1)          # lossless; only goes to the view, so speed over size
             return {"data": base64.b64encode(buf.getvalue()).decode()}
         except Exception as e:  # noqa: BLE001
             return {"error": "can't preview %s: %s" % (os.path.basename(path), e)}
@@ -1653,6 +1865,9 @@ class Api:
         """Skins, texture package, portrait and sleeves of a character mesh {'ukx', 'mesh'}."""
         kf = cm.KF_DIR
         try:
+            err = kf_gamedata.mesh_rig_error(os.path.join(kf, "Animations", mesh["ukx"]), mesh["mesh"])
+            if err:
+                return {"error": err}
             skins = kf_compile.mesh_skins(kf, mesh["ukx"], mesh["mesh"])
         except Exception as e:  # noqa: BLE001
             return {"error": str(e)}
@@ -1661,18 +1876,22 @@ class Api:
             tex_file, folder = tex_pkg + ".utx", "Textures"
         else:                                                    # textures kept inside the .ukx
             tex_file, folder = mesh["ukx"], "Animations"
-        look = lambda words: (kf_compile.find_texture(kf, tex_file, words, folder)
+        sk = (skins[0] or "") if skins else ""
+        group = sk.split(".")[1] if sk.count(".") >= 2 else None          # this character's group in a shared texture package
+        look = lambda words: (kf_compile.find_texture(kf, tex_file, words, folder, group)
                               or kf_compile.find_texture(kf, mesh["ukx"], words, "Animations"))
         return {"skins": skins, "tex_file": tex_file, "tex_folder": folder,
                 "portrait": look(["portrait"]), "sleeves": look(["sleeve", "1stp"])}
 
-    def compile_upls(self, name):
-        return kf_compile.list_upls(cm.KF_DIR, (name or "") + "Mod")
+    def compile_upls(self, name, exact=False):
+        return kf_compile.list_upls(cm.KF_DIR, (name or "") + ("" if exact else "Mod"))
 
     def compile_voice_groups(self, uax):
         """The voice groups (sub-packages with sound groups) of a voicepack."""
         try:
-            u = kf_voice.read_uax(os.path.join(cm.KF_DIR or "", "Sounds", os.path.basename(uax or "")))
+            u = kf_voice.read_uax(kf_compile.voice_path(cm.KF_DIR or "", os.path.basename(uax or "")))
+            if not kf_voice.is_multi_set(u, kf_voice.slot_map(cm.KF_DIR, os.path.basename(uax or ""))):
+                return {"groups": [], "single": True}        # one voice over several sub-packages: no group to pick
         except Exception:  # noqa: BLE001
             return {"groups": []}
         return {"groups": sorted({o for g, o in u["outer"].items() if o and g in u["groups"]}, key=str.lower)}
@@ -1690,7 +1909,7 @@ class Api:
                     f = os.path.join(kf, folder, pkg + ext)
                     if os.path.isfile(f):
                         try:
-                            cache[key] = {e[1].lower() for e in kf_ukxmesh.package_index(f)[2]}
+                            cache[key] = set(kf_ukxmesh.export_paths(f))
                         except Exception:  # noqa: BLE001
                             cache[key] = None
                         break
@@ -1705,8 +1924,8 @@ class Api:
             if not os.path.isfile(ukx):
                 bad.append("model")
             else:
-                try:
-                    if mn.lower() not in {x[1].lower() for x in kf_ukxmesh.package_index(ukx)[2]}:
+                try:        # the exact Group.Mesh path must be a SkeletalMesh in that .ukx
+                    if kf_ukxmesh.export_paths(ukx).get(mn.lower()) != "SkeletalMesh":
                         bad.append("model")
                 except Exception:  # noqa: BLE001
                     pass
@@ -1714,7 +1933,7 @@ class Api:
                 if not ref or "." not in ref:
                     continue
                 names = pkg_names(ref.split(".")[0])
-                if names is None or ref.split(".")[-1].lower() not in names:
+                if names is None or ref.split(".", 1)[1].lower() not in names:
                     if "texture" not in bad:
                         bad.append("texture")
             try:
@@ -1809,8 +2028,9 @@ class Api:
         def work():
             try:
                 say("  %sMod.u is missing - making it from the character's mesh, textures and voicepack" % name)
-                kf_compile.write_sources(cm.KF_DIR, job, say)
-                kf_compile.compile_packages(cm.KF_DIR, [name + "Mod"], say)
+                with kf_compile.scratch_sources(cm.KF_DIR, [name + "Mod"], say):
+                    kf_compile.write_sources(cm.KF_DIR, job, say)
+                    kf_compile.compile_packages(cm.KF_DIR, [name + "Mod"], say)
                 fresh = dict(entry, species="%sMod.%sSpecies" % (name, name))
                 kf_compile.assign(cm.KF_DIR, upl, fresh, say)
             except cm.Cancelled:
@@ -1826,8 +2046,7 @@ class Api:
         threading.Thread(target=work, daemon=True).start()
         return {"started": True, "package": name + "Mod"}
 
-    def compile_folder(self, mode, entry):
-        """Asks where, then writes KF_<Name>\\<Name>_KFMod(SP) there."""
+    def _ask_export_dir(self):
         start = self._last_dir.get("modfolder") or os.path.dirname(cm.KF_DIR or HERE)
         if self._window is not None:
             import webview
@@ -1840,9 +2059,52 @@ class Api:
             root = tkinter.Tk(); root.withdraw(); root.attributes("-topmost", True)
             dest = filedialog.askdirectory(initialdir=start) or None
             root.destroy()
+        if dest:
+            self._last_dir["modfolder"] = dest
+        return dest
+
+    def compile_export_client(self, name, pairs):
+        """Client-side export: pairs = [{'upl': vanilla .upl, 'entry': listed mod character}]. Asks where, then writes
+        KF_<name>\\<name>_KFMod there; the game's own .upl files stay as they are."""
+        if not re.match(r"^[A-Za-z][A-Za-z0-9_]*$", name or ""):
+            return {"error": "The name must be letters, digits and _, starting with a letter."}
+        if not pairs or any(not p.get("upl") for p in pairs):
+            return {"error": "Every mod character needs a vanilla character to replace."}
+        dest = self._ask_export_dir()
         if not dest:
             return {"cancelled": True}
-        self._last_dir["modfolder"] = dest
+        lines = []
+        try:
+            r = kf_compile.make_client_folder(cm.KF_DIR, name, [(p["upl"], p["entry"]) for p in pairs], dest, lines.append)
+        except Exception as e:  # noqa: BLE001
+            return {"error": str(e)}
+        return self._reveal_export(r, lines)
+
+    def compile_export_collection_sp(self, name, entries):
+        """Server Perks export of a character collection: KF_<name>\\<name>_KFModSP."""
+        dest = self._ask_export_dir()
+        if not dest:
+            return {"cancelled": True}
+        lines = []
+        try:
+            r = kf_compile.make_collection_server_folder(cm.KF_DIR, name, entries, dest, lines.append)
+        except Exception as e:  # noqa: BLE001
+            return {"error": str(e)}
+        return self._reveal_export(r, lines)
+
+    def _reveal_export(self, r, lines):
+        try:                                       # show it: Explorer opens the folder
+            if os.name == "nt":
+                subprocess.Popen(["explorer", "/select,", os.path.normpath(r["folder"])])
+        except Exception:  # noqa: BLE001
+            pass
+        return dict(r, lines=lines)
+
+    def compile_folder(self, mode, entry):
+        """Asks where, then writes KF_<Name>\\<Name>_KFMod(SP) there."""
+        dest = self._ask_export_dir()
+        if not dest:
+            return {"cancelled": True}
         lines = []
         try:
             r = kf_compile.make_mod_folder(cm.KF_DIR, mode, entry, dest, lines.append)
@@ -1855,10 +2117,89 @@ class Api:
             pass
         return dict(r, lines=lines)
 
+    def compile_sources(self, share):
+        """The .uc files of a shared package (<Pkg> and <Pkg>SP) for the Sources viewer."""
+        if not re.match(r"^[A-Za-z][A-Za-z0-9_]*$", share or ""):
+            return {"folders": {}}
+        folders, from_u, sides = kf_compile.shared_sources(cm.KF_DIR, share)
+        return {"folders": folders, "from_u": from_u, "sides": sides}
+
+    def compile_source_read(self, folder, fname):
+        if not re.match(r"^[A-Za-z][A-Za-z0-9_]*$", folder or "") or os.path.basename(fname or "") != fname or not fname.lower().endswith(".uc"):
+            return {"error": "not a source file"}
+        try:
+            return {"text": open(os.path.join(cm.KF_DIR, folder, "Classes", fname), encoding="latin-1").read()}
+        except OSError:
+            pass
+        try:                                   # no source folder: what the compiled .u itself holds
+            text = kf_compile.decompile_u(cm.KF_DIR, folder).get(fname)
+        except Exception as e:  # noqa: BLE001
+            return {"error": str(e)}
+        return {"text": text} if text else {"error": "not found"}
+
+    def compile_collection(self, name, entries, removed=None):
+        """Several listed mod characters into one package: <Name>.u (client) + <Name>SP.u (Server Perks)."""
+        if not re.match(r"^[A-Za-z][A-Za-z0-9_]*$", name or "") or name.lower() in cm.STOCK_PACKAGES:
+            return {"error": "The collection name must be letters, digits and _, starting with a letter."}
+        if not entries:
+            return {"error": "The collection has no character."}
+        jobs, seen = [], set()
+        for e in entries:
+            try:
+                info = kf_compile.mod_info(cm.KF_DIR, e)
+            except Exception as ex:  # noqa: BLE001
+                return {"error": "%s: %s" % (e.get("label") or e.get("name"), ex)}
+            if info["name"].lower() in seen:
+                return {"error": "Two characters are both called %s." % info["name"]}
+            seen.add(info["name"].lower())
+            pkg, _, mesh = (e.get("mesh") or "").partition(".")
+            ukx = pkg + ".ukx"
+            ci = self.compile_info({"ukx": ukx, "mesh": mesh})
+            if ci.get("error"):
+                return {"error": "%s: %s" % (info["name"], ci["error"])}
+            uax = info.get("uax")
+            voice = self.compile_voice(uax, info.get("voice_group")) if uax else {"refs": {}}
+            if voice.get("error"):
+                return {"error": "%s: %s" % (info["name"], voice["error"])}
+            jobs.append({"name": info["name"], "ukx": ukx, "mesh": mesh, "uax": uax, "voice_group": info.get("voice_group"),
+                         "female": info.get("female"), "bio": info.get("bio") or "", "mesh_ref": pkg + "." + mesh,
+                         "skins": ci["skins"], "utx": ci["tex_file"] if ci["tex_folder"] == "Textures" else ukx,
+                         "portrait": ci["portrait"], "sleeves": ci["sleeves"], "voice": voice["refs"]})
+        with self._lock:
+            if self._running:
+                return {"error": "already running"}
+            self._running, self._ok, self._lines = True, True, []
+            self._cancelled = False
+            cm.reset_cancel()
+
+        def say(line):
+            with self._lock:
+                self._lines.append(line)
+
+        def work():
+            try:
+                kf_compile.create_collection(cm.KF_DIR, name, jobs, say, [kf_compile.base_name(e) for e in (removed or [])])
+            except cm.Cancelled:
+                self._ok = False; self._cancelled = True
+                say("Cancelled.")
+            except (Exception, SystemExit) as e:  # noqa: BLE001
+                self._ok = False
+                say("ERROR " + str(e))
+            finally:
+                with self._lock:
+                    self._running = False
+
+        threading.Thread(target=work, daemon=True).start()
+        return {"started": True}
+
     def compile_create(self, job):
-        """job: name, ukx, mesh, uax, female, bio. Writes and compiles <Name>Mod and <Name>ModSP."""
+        """job: name, ukx, mesh, uax, female, bio, package (optional: the package several characters share).
+        Writes and compiles <Name>Mod and <Name>ModSP, or the shared <Package> and <Package>SP."""
         if not re.match(r"^[A-Za-z][A-Za-z0-9_]*$", job.get("name") or ""):
             return {"error": "The package name must be letters, digits and _, starting with a letter."}
+        if job.get("package") and (not re.match(r"^[A-Za-z][A-Za-z0-9_]*$", job["package"])
+                                   or job["package"].lower() in cm.STOCK_PACKAGES):
+            return {"error": "The shared package name must be letters, digits and _, starting with a letter."}
         info = self.compile_info({"ukx": job["ukx"], "mesh": job["mesh"]})
         if info.get("error"):
             return info
@@ -1906,6 +2247,16 @@ class Api:
             return {"error": "not a .upl file"}
         try:
             kf_compile.restore_upl(cm.KF_DIR, upl)
+        except Exception as e:  # noqa: BLE001
+            return {"error": str(e)}
+        return {"ok": True}
+
+    def compile_reapply(self, upl):
+        """Undo of a reset: the mod character goes back on its vanilla slot."""
+        if not re.match(r"^[^\\/:]+\.upl$", upl or "", re.I):
+            return {"error": "not a .upl file"}
+        try:
+            kf_compile.reapply_upl(cm.KF_DIR, upl)
         except Exception as e:  # noqa: BLE001
             return {"error": str(e)}
         return {"ok": True}

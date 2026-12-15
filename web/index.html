@@ -205,16 +205,63 @@
   #compileView { grid-column: 1 / 4; grid-row: 1 / 3; display: grid; grid-template-rows: 1fr 1fr; gap: 8px; min-height: 0; }
   #cVanP #cPick { right: 34%; }
   #cInfoP { position: absolute; top: 0; bottom: 0; right: 0; width: 34%; border-left: 1px solid #2a2a2a; }
-  #cModP .cgrid { bottom: 40px; grid-template-columns: repeat(auto-fill, minmax(78px, 1fr)); }
-  #cModBtns { position: absolute; right: 10px; bottom: 6px; display: flex; gap: 8px; }
+  #cModP .cgrid { bottom: 0; grid-template-columns: repeat(auto-fill, minmax(78px, 1fr)); }
+  #cModBtns { display: none; }
   #cModBtns .kbtn { width: 180px; font-size: 16px; padding: 1px 0; white-space: nowrap; }
-  #cModBtns #cModFolder { width: auto; min-width: 220px; padding: 1px 18px; }
   .cgrid .utile.add .ph { background: #050505; }
   .cgrid .utile.add .plus { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #fff; font-size: 54px; font-weight: 200; }
   .cgrid .utile.add:hover .plus { color: #f0c43c; }
   #cPkgDlg { position: fixed; inset: 0; z-index: 90; background: rgba(0,0,0,.6); display: flex; align-items: center; justify-content: center; }
   #cPkgDlg.hidden { display: none; }
-  #cPkgP { width: 620px; height: 400px; }
+  #cPkgP { width: 620px; height: 440px; }
+  #cMods .utile:not(.add), #cMods2 .utile { box-sizing: border-box; border: 2px solid #c43c3c; }
+  #cMods .utile.coll, .collist .utile.coll { border-color: #3c7bd9; }
+  .collist .utile { box-sizing: border-box; border: 2px solid #c43c3c; }
+  .collist { display: grid; grid-template-columns: repeat(auto-fill, 96px); justify-content: start; gap: 6px; align-content: start; }
+  #srcTabs { display: flex; gap: 8px; justify-content: center; margin-top: 8px; }
+  #srcTabs button { color: #000 !important; }
+  #srcTabs button.on { background: #f0c43c; }
+  #pmenu div.mnew { border-left: 4px solid #c43c3c; }
+  #pmenu div.mcoll { border-left: 4px solid #3c7bd9; }
+  #collBox { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; margin: 8px auto 0; width: min(1240px, 94vw); text-align: left; }
+  .collh { font-size: 14px; color: #a1a0a1; margin-bottom: 3px; }
+  .collist { height: 500px; max-height: 64vh; overflow-y: auto; scroll-behavior: auto; background: #0b0b0b; border: 1px solid #555; padding: 4px; }
+  .collist.over { border-color: #3c7bd9; }
+  .collist.van .utile { border-color: #666; }
+  .collist.van .utile.asg { border-color: #fff; }
+  .dghost { position: fixed; z-index: 99999; pointer-events: none; width: 96px; opacity: .85; }
+  .dghost .utile { margin: 0; }
+  .dghost b { position: absolute; top: -6px; right: -6px; background: #3c7bd9; color: #fff; border-radius: 10px; font-size: 12px; padding: 1px 6px; z-index: 2; }
+  #cliBox.one { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+  #cliBox { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 96px; margin: 8px auto 0; width: min(1240px, 94vw); text-align: left; }
+  #cliRows { height: 500px; max-height: 64vh; overflow-y: auto; scroll-behavior: auto; background: #0b0b0b; border: 1px solid #555; padding: 4px; }
+  .clirow { display: flex; align-items: center; justify-content: center; gap: 24px; padding: 8px 16px; margin-bottom: 6px; border: 1px dashed #333; }
+  .clirow.over { border-color: #3c7bd9; }
+  .clirow .carrow { color: #888; font-size: 24px; }
+  #cliRows.big { display: flex; align-items: center; justify-content: center; }
+  #cliRows.big .clirow { border: 0; margin: 0; gap: 26px; }
+  #cliRows.big .clirow .utile { width: 250px; }
+  #cliRows.big .clirow .carrow { font-size: 34px; }
+  #cliRows.big .clirow .utile .un { font-size: 15px; padding: 4px; }
+  .clirow .utile { width: 132px; flex: none; box-sizing: border-box; position: relative; background: #050505; user-select: none; cursor: var(--cur-hand); }
+  .clirow .utile.mod { border: 2px solid #c43c3c; cursor: default; }
+  .clirow .utile.slot { border: 2px solid #666; }
+  .clirow .utile .ph { width: 100%; padding-bottom: 126.5%; position: relative; }
+  .clirow .utile .ph img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill; }
+  .clirow .utile .un { font-size: 11px; color: #ccc; padding: 2px 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: center; }
+  .clirow .utile.empty .ph { background: #050505; }
+  .clirow .utile.empty .ph span { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; color: #777; font-size: 12px; padding: 6px; }
+  .collist .utile { position: relative; background: #050505; outline: 2px solid transparent; cursor: var(--cur-hand); user-select: none; }
+  .collist .utile .ph { width: 100%; padding-bottom: 126.5%; position: relative; }
+  .collist .utile .ph img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill; filter: brightness(.49); }
+  .collist .utile:hover .ph img { filter: brightness(.75); }
+  .collist .utile.sel { outline-color: #fff; } .collist .utile.sel .ph img { filter: none; }
+  .collist .utile .un { font-size: 11px; color: #ccc; padding: 2px 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: center; }
+  #srcBox { display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 10px; margin: 8px auto 0; width: min(1240px, 94vw); text-align: left; }
+  #srcSel { height: 500px; max-height: 58vh; width: 100%; background: #1e1e1e; color: #dcdcdc; border: 1px solid #555; font-size: 14px; }
+  #srcTxt { height: 500px; max-height: 58vh; margin: 0; overflow: auto; background: #1e1e1e; color: #dcdcdc; border: 1px solid #555; padding: 8px 12px; font: 14px/1.45 Consolas, 'Courier New', monospace; white-space: pre; tab-size: 4; text-align: left; }
+  #srcTxt .hk { color: #569cd6; } #srcTxt .hx { color: #d8a0df; } #srcTxt .ht { color: #4ec9b0; } #srcTxt .hc { color: #57a64a; } #srcTxt .hs { color: #d69d85; }
+  #srcTxt .hn { color: #b5cea8; } #srcTxt .hf { color: #dcdcaa; } #srcTxt .hm { color: #9b9b9b; } #srcTxt .hp { color: #9cdcfe; } #srcTxt .hq { color: #d7ba7d; }
   select.kcombo.warn, #kdrop div.warn { color: #f0c43c; }
   #cForm .lbl2.miss { color: #f0c43c; }
   .cgrid .utile .un.miss { color: #ff5a5a; }
@@ -242,8 +289,7 @@
   .cport .cpl { position: absolute; left: 0; right: 0; bottom: 0; text-align: center; font-size: 12px; color: #bbb; background: rgba(0,0,0,.6); z-index: 1; }
   .carrow { color: #f0c43c; font-size: 22px; text-align: center; }
   #cBtnRow { display: flex; gap: 14px; justify-content: center; margin-top: auto; }
-  #cAssign, #cExportClient { display: block; margin: 0; font-size: 16px; padding: 2px 0; }
-  #cAssign { width: 30%; } #cExportClient { width: 62%; }
+  #cAssign { display: block; margin: 0; font-size: 16px; padding: 2px 0; width: 50%; }
   .cgrid .utile .un.pend, .cgrid .utile .un.mod.pend { color: #f0c43c; }
   #kdBtns:has(.kbtn:nth-child(3)) .kbtn { width: 300px; }
   .cport .none { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; color: #777; font-size: 13px; padding: 8px; }
@@ -275,6 +321,8 @@
   #detailPanel .phead { position: relative; }
   #detailClose { position: absolute; right: 26px; top: 0; }
   #detailClose:hover { color: #ff6b6b; }
+  #detailPanel .popnote { padding: 0 14px 10px; font-size: 13px; color: #9a9a9a; }
+  #detailPanel .popnote:empty { display: none; }
   #texViewer { position: absolute; inset: 0; display: flex; flex-direction: column; font-size: 15px; }
   .tvtree { height: 102px; box-sizing: border-box; flex: none; overflow-y: auto; overflow-x: hidden; border-bottom: 1px solid #000; background: #101010; padding: 3px 0; }
   .tn { height: 24px; line-height: 24px; padding: 0 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #ccc; cursor: var(--cur-hand); }
@@ -359,7 +407,7 @@
   #charDirty.clean { color: #9ad69a; }
 
   /* KF message band ("Are you sure you want to Exit?") */
-  .shade { position: fixed; inset: 0; background: rgba(0,0,0,.62); display: none; z-index: 10; }
+  .shade { position: fixed; inset: 0; background: rgba(0,0,0,.62); display: none; z-index: 95; }
   #kfDialog .band { position: absolute; left: 0; right: 0; top: 50%; transform: translateY(-50%); background: rgba(22,22,22,.94);
                     border-top: 1px solid #8a8a8a; border-bottom: 1px solid #8a8a8a; padding: 30px 12% 34px; text-align: center; }
   #kdTitle { font-size: 32px; color: #fff; }
@@ -511,15 +559,11 @@
     </div>
     <div id="compileView" class="hidden">
       <div class="panel" id="cModP"><div class="phead">Mod</div><div class="pbody"><div id="cMods" class="cgrid"></div>
-        <div id="cModBtns"><button class="kbtn small hidden" id="cDelete">Delete</button><button class="kbtn small hidden" id="cEdit">Edit</button><button class="kbtn small" id="cModFolder" data-tip="Create folders for uploading">Export for Server Perk</button></div></div></div>
+        <div id="cModBtns"><button class="kbtn small hidden" id="cDelete">Delete</button><button class="kbtn small hidden" id="cEdit">Edit</button></div></div></div>
       <div class="panel" id="cVanP"><div class="phead">Character List</div><div class="pbody">
         <div id="cPick" class="cgrid"></div>
         <div id="cInfoP"><div id="cInfo">
           <div id="cPorts"><div class="cport" id="cPortV"></div><div class="carrow">&#9664;</div><div class="cport" id="cPortM"></div></div>
-          <div id="cBtnRow">
-            <button class="kbtn small" id="cAssign" data-tip="Replace character with selected mod character. save when the mod character slot is empty will resume it to vanilla">Save</button>
-            <button class="kbtn small" id="cExportClient" data-tip="Create folders for uploading">Export for Client Side</button>
-          </div>
         </div></div>
       </div></div>
     </div>

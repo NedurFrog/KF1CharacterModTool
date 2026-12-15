@@ -40,10 +40,37 @@ def custom_packages(kf_dir):
 
 
 # ----------------------------------------------------------------------------
+# the character skeleton (the bones of KF_Soldier_Trip.British_Soldier1; the game's animations need them all)
+# ----------------------------------------------------------------------------
+_SIDE = "collar upper forearm palm".split() + ["digit%d%d" % (f, j) for f in range(1, 6) for j in range(1, 4)]
+RIG_BONES = frozenset(
+    ["chr_pelvis", "chr_spine1", "chr_spine2", "chr_spine3", "chr_ribcage", "chr_neck", "chr_head",
+     "weaponl_bone", "weaponr_bone"]
+    + ["chr_%sarm%s" % (s, p) for s in "lr" for p in _SIDE]
+    + ["chr_%s%s" % (s, p) for s in "lr" for p in ("thigh", "calf", "ankle", "toe1")])
+
+
+def rig_error(label, bones):
+    """Why a mesh with these bone names can't be a KF character, or None."""
+    names = {b.strip().lower() for b in bones}
+    if any(n.startswith("chr_") for n in names):          # the game's CHR_ bones: that is the character rig
+        return None
+    missing = len(RIG_BONES - names)
+    if missing:
+        return ("%s doesn't use the Killing Floor character skeleton (%d of its %d bones are missing)."
+                % (label, missing, len(RIG_BONES)))
+
+
+def mesh_rig_error(ukx_path, mesh):
+    from kf_ukxmesh import read_mesh
+    return rig_error(mesh, [b[0] for b in read_mesh(ukx_path, mesh, bones_only=True)["bones"]])
+
+
+# ----------------------------------------------------------------------------
 # characters
 # ----------------------------------------------------------------------------
-def _ref(text, pattern):
-    m = re.search(pattern, text)
+def _ref(text, pattern, flags=0):
+    m = re.search(pattern, text, flags)
     return m.group(1) if m else None
 
 
@@ -64,7 +91,7 @@ def _parse_record(src, own_pkg):
     out["body"] = q(_ref(src, r"BodySkinName\s*=\s*string\(\s*\w+'([\w.]+)'"), utx)
     out["face"] = q(_ref(src, r"FaceSkinName\s*=\s*string\(\s*\w+'([\w.]+)'"), utx)
     out["portrait"] = q(_ref(src, r"Portrait\s*=\s*\w+'([\w.]+)'"), utx)
-    out["species"] = q(_ref(src, r"Species\s*=\s*Class'([\w.]+)'"), [own_pkg])
+    out["species"] = q(_ref(src, r"Species\s*=\s*Class'([\w.]+)'", re.I), [own_pkg])      # class'X' / Class'X' both occur
     m = re.search(r'TextName\s*=\s*"((?:[^"\\]|\\.)*)"', src)
     bio = m.group(1).replace('\\"', '"') if m else ""
     try:
@@ -148,7 +175,7 @@ def _list_characters_raw(kf_dir):
             add(rec)
     # client-side: .upl lines whose species lives in a custom .u
     for f in os.listdir(system):
-        if not f.lower().endswith(".upl"):
+        if not f.lower().endswith(".upl") or f.lower() in __import__("kf_paths").UNUSABLE_UPL:
             continue
         try:
             lines = open(os.path.join(system, f), encoding="latin-1").read().splitlines()
@@ -156,6 +183,8 @@ def _list_characters_raw(kf_dir):
             continue
         for line in lines:
             s = line.strip()
+            if s.lower().startswith("/modplayer=("):          # a character taken off its slot: still a mod character
+                s = s[4:]
             if not s.lower().startswith("player=(") or ")" not in s:
                 continue
             d = _parse_upl_line(s)
@@ -206,6 +235,36 @@ def _list_characters_raw(kf_dir):
                      "source": os.path.basename(path), "record": label, "unregistered": True})
                 covered.add(sp.lower())
                 break
+
+    # a record whose species could not be read (written in an unusual way): take it from the species classes of
+    # its own package - the one named after it, else the only one, else the one its sibling records use most
+    from kf_ukxmesh import package_index
+    classes = {}
+
+    def species_of(pkg):
+        if pkg not in classes:
+            try:
+                exps = package_index(small[pkg])[2]
+                classes[pkg] = sorted({e[1] for e in exps if e[0] == "Class" and e[1].lower().endswith("species")}, key=str.lower)
+            except Exception:  # noqa: BLE001
+                classes[pkg] = []
+        return classes[pkg]
+
+    for c in chars.values():
+        if c.get("species") or not c.get("source", "").lower().endswith(".u"):
+            continue
+        pkg = os.path.splitext(c["source"])[0].lower()
+        if pkg not in small:
+            continue
+        own = species_of(pkg)
+        used = [x.get("species") for x in chars.values() if (x.get("species") or "").lower().startswith(pkg + ".")]
+        pick = next((x for x in own if x.lower() == (c.get("record") or "").lower() + "species"), None) \
+            or (own[0] if len(own) == 1 else None) \
+            or (max(set(used), key=used.count).split(".", 1)[1] if used else None) \
+            or (own[0] if own else None)
+        if pick:
+            c["species"] = os.path.splitext(os.path.basename(small[pkg]))[0] + "." + pick
+            c["species_guessed"] = True
 
     out = []
     for key, c in chars.items():
@@ -380,7 +439,7 @@ def mesh_scale(kf_dir, mesh_ref):
         return None
     try:
         from kf_ukxmesh import read_mesh
-        sx = read_mesh(ukx, name.split(".")[-1])["scale"][0]
+        sx = read_mesh(ukx, name.split(".")[-1], bones_only=True)["scale"][0]
     except Exception:  # noqa: BLE001
         return None
     return sx if 0.01 < sx < 100 else None
