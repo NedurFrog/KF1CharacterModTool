@@ -193,7 +193,7 @@
   .bigimg img { max-width: 100%; max-height: 100%; object-fit: contain; }
   #fpBox { flex: 1; min-height: 120px; margin-top: 8px; position: relative; }
   #fpBox canvas { position: absolute; background: #000; outline: 1px solid #333; }
-  .kname { width: 100%; margin-top: 10px; background: #141414; color: #fff; border: 1px solid #555; font: 18px "KFVera", sans-serif; padding: 4px 8px; outline: none; }
+  .kname { width: 100%; margin-top: 10px; background: #141414; color: #fff; border: 1px solid #555; font: 18px "KFVera", sans-serif; padding: 4px 8px; outline: none; line-height: 1.5; }
   #fpOverlay { position: fixed; inset: 0; z-index: 90; background: rgba(0,0,0,.93); }
   #fpBigWrap { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; }
   #fpBig { position: relative; width: min(80vw, calc((80vh - 40px) * 16 / 9)); aspect-ratio: 16 / 9; }
@@ -270,7 +270,7 @@
   #cEdit, #cDelete { display: none !important; }
   #cForm { position: absolute; inset: 0; padding: 10px 14px; display: grid; grid-template-rows: auto 1fr auto; gap: 8px; }
   #cForm .dgrid { row-gap: 8px; grid-template-columns: 120px minmax(0, 1fr); }
-  .kname.cname { margin-top: 0; font-size: 16px; padding: 3px 8px; }
+  .kname.cname { margin-top: 0; font-size: 16px; padding: 3px 8px; line-height: 1.5; }
   #cBioBox { position: relative; min-height: 50px; }
   #cBioBox .cbl { font-size: 15px; color: #a1a0a1; } #cBioBox .k { color: #888; font-size: 13px; }
   #cBioBox #bio { position: absolute; left: 0; right: 0; top: 24px; bottom: 0; width: auto; height: auto; border: 1px solid #555; background: #0b0b0b; padding: 6px 8px; box-sizing: border-box; font-size: 14px; }
@@ -415,7 +415,7 @@
   #kdBody { font-size: 22px; color: #eee; margin-top: 14px; line-height: 32px; }
   #kdBody .e { color: var(--red); } #kdBody .w { color: #f0b23c; } #kdBody .small { font-size: 16px; color: #aaa; line-height: 22px; }
   #kdBtns { display: flex; justify-content: center; gap: 70px; margin-top: 34px; }
-  #kdBody #kdName { width: 340px; display: block; margin: 10px auto 0; font-size: 16px; padding: 3px 8px; }
+  #kdBody #kdName { width: 340px; display: block; margin: 10px auto 0; font-size: 16px; padding: 3px 8px; line-height: 1.5; }
   #kdBtns .kbtn { width: 300px; font-size: 20px; padding: 7px 0; }
   #kdBtns.single { justify-content: center; }
 

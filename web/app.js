@@ -335,10 +335,11 @@
   var Hi = (n) => String(n).replace(/\.uax$/i, "");
   function hr() {
     let n = E.uaxFiles.filter((t) => !cr.has(t.toLowerCase())).concat(E.uaxFiles.filter((t) => cr.has(t.toLowerCase()))),
-      e = E.uax && !n.some((t) => t.toLowerCase() === E.uax.toLowerCase());
+      e = E.uax && E.dirty && !n.some((t) => t.toLowerCase() === E.uax.toLowerCase()),      // a voicepack that does not exist yet is listed only once it has been made with New or edited
+      have = E.uax && n.some((t) => t.toLowerCase() === E.uax.toLowerCase());
     ((Xe("vUax").innerHTML =
       (e ? `<option value="${ut(E.uax)}">${ut(Hi(E.uax))}  (new)</option>` : "") +
-      (E.uax ? "" : '<option value="" disabled>Choose a voicepack ...</option>') +
+      (e || have ? "" : '<option value="" disabled>Choose a voicepack ...</option>') +
       n
         .filter((t) => !cr.has(t.toLowerCase()))
         .map((t) => `<option value="${ut(t)}">${ut(Hi(t))}</option>`)
@@ -348,7 +349,7 @@
         .filter((t) => cr.has(t.toLowerCase()))
         .map((t) => `<option value="${ut(t)}">${ut(Hi(t))}</option>`)
         .join("")),
-      (Xe("vUax").value = E.uax ? n.find((t) => t.toLowerCase() === E.uax.toLowerCase()) || E.uax : ""));
+      (Xe("vUax").value = e || have ? n.find((t) => t.toLowerCase() === E.uax.toLowerCase()) || E.uax : ""));
   }
   async function ha(n) {
     (E.groupNames.length || (await Cl()),
@@ -409,6 +410,7 @@
     E.saved = E.vsaved[E.vg] || {};
   }
   function ps() {
+    E.uaxFiles && E.uax && E.dirty && hr();
     clearTimeout(E.saveTimer);
     let n = Xe("charname").value.trim();
     n &&
@@ -1998,10 +2000,11 @@
           r = await Ye.api("compile_create", s);
         if (r.error) return Ye.kfDialog("Cannot compile", `<div class="e">${dn(r.error)}</div>`, Jn);
         (Ye.log(`=== ${t ? "UPDATE" : "CREATE"} ${pc} + ${ps} ===`), (De("cCreate").disabled = !0));
+        let __sv = window.__saving ? window.__saving() : () => {};
         let a = setInterval(async () => {
           let o = await Ye.api("poll");
           if ((o.lines.forEach((l) => Ye.log(l)), !o.running)) {
-            if ((clearInterval(a), (De("cCreate").disabled = !1), !o.ok))
+            if ((clearInterval(a), __sv(), (De("cCreate").disabled = !1), !o.ok))
               return o.no_ucc || Ye.kfDialog("Compile failed", '<div class="small">See the Log tab for what UCC said.</div>', Jn);
             (await ua(e),
               Ye.kfDialog(
@@ -24672,7 +24675,7 @@ void main() {
     );
   }
   async function Vn(n) {
-    if (mv) {
+    if (mv && !/\.(png|jpe?g|tga|bmp|tiff?|gif)$/i.test(n)) {       // a picture file is shown as it is: it becomes a .dds only when saved
       let s = await Ne("load_dds", n);
       if (s.error) throw new Error(s.error);
       return xh(Rn(s.data));
@@ -24687,7 +24690,7 @@ void main() {
       (i.flipY = !1),
       (i.colorSpace = It),
       (i.needsUpdate = !0),
-      (i.userData.size = [t.width, t.height]),
+      (i.userData.size = e.size || [t.width, t.height]),
       i
     );
   }
@@ -25187,6 +25190,10 @@ void main() {
             n,
             (async () => {
               try {
+                if (!/^(kfgame:|kfref:|kfmesh:|memtex:|kfsnd:)/i.test(n) && /\.(png|jpe?g|tga|bmp|tiff?)$/i.test(n)) {
+                  let q = await Ne("image_thumb", n, 64);       // a picture from disk: a small preview without converting it to .dds first
+                  if (q && q.data) return { url: "data:image/png;base64," + q.data, size: q.size };
+                }
                 let e = await Vn(n),
                   t = Gn(e, 64),
                   i = e.userData.size;
@@ -25990,7 +25997,7 @@ void main() {
   // character packages made with New: they exist only here until a character is saved into them
   function __withNewPacks(n) {
     A.newPacks = (A.newPacks || []).filter((v) => !n.has(v));
-    A.newPacks.forEach((v) => (A.emptyPack === v || A.importPack === v || __ST().has(v.toLowerCase())) && n.set(v, []));
+    A.newPacks.forEach((v) => n.set(v, []));      // stays in the list (and can be switched back to) until a character is saved into it or it is deleted
     return { order: [...n.keys()].sort((t, i) => t.toLowerCase().localeCompare(i.toLowerCase())), members: n };
   }
   var __packName = (v) => (/_A$/i.test(v) ? v : v + "_A"),
@@ -26545,10 +26552,11 @@ void main() {
   var wh = (n) => __lpRun(() => __wh0(n));
   async function __wh0(n) {
     let e = A.entry,
+      ep = A.emptyPack,
       t = () => {
-        ((A.entry = e), ar(), e || fs());
+        ((A.entry = e), (A.emptyPack = ep), ar(), e || fs());
       };
-    ((A.entry = n), (A.importPack = null), (A.dupKeep = !1), (A.dupLoc = null), (A.dupRef = null));
+    ((A.entry = n), (A.importPack = null), (A.emptyPack = null), (A.dupKeep = !1), (A.dupLoc = null), (A.dupRef = null));   // a character is open: no empty new pack is
     let busy = __preBusy.get(n.mesh.toLowerCase());     // already loading ahead: hurry it and use it
     busy && ((busy.urgent = !0), await busy.done);
     __lp(3);
@@ -27341,6 +27349,7 @@ void main() {
     if (!el || !el.closest) return null;
     if (el.closest("#texViewer")) return { kind: "viewer" };
     if (A.view === "portrait" && el.closest("#portrait")) return { kind: "row", id: "portrait" };
+    if (A.view === "sleeves" && el.closest("#fpBox")) return { kind: "row", id: "sleeves" };      // a texture dropped on the first person preview becomes the custom sleeves texture
     let ps = el.closest("#effects .psel");
     if (ps && ps.querySelector("select.tsel")) return { kind: "prop", el: ps };
     let row = el.closest("#slotList .perk");
@@ -27391,13 +27400,23 @@ void main() {
     let files = ev.dataTransfer && [...(ev.dataTransfer.types || [])].includes("Files");
     window.__dragPos = { x: ev.clientX, y: ev.clientY };
     window.__tvOver = !!(ev.target.closest && ev.target.closest("#texViewer"));
+    ee("fpBox") && ee("fpBox").classList.toggle("drop", !!files && A.view === "sleeves" && !!(ev.target.closest && ev.target.closest("#fpBox")));
     files && (ev.preventDefault(), (ev.dataTransfer.dropEffect = "copy"));
   }),
     document.addEventListener("drop", (ev) => {
       if (!(ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files.length)) return;
       ev.preventDefault();
+      ee("fpBox") && ee("fpBox").classList.remove("drop");
       let ps = [...ev.dataTransfer.files].map((f) => f.pywebviewFullPath || f.path).filter(Boolean);
       (ps.length && ((window.__dropAt = Date.now()), (window.__tvOver = !!(ev.target.closest && ev.target.closest("#texViewer"))), __dropFromDisk(ps, ev.clientX, ev.clientY)), (window.__tvOver = !1));
+      // WebView2: the File objects carry no path. Hand them to WebView2 (pywebview reads their full paths),
+      // then ask Python for those paths. Done here instead of pywebview's DOM drop event, which serializes
+      // the whole document to JSON and made a drop take seconds.
+      let wv = window.chrome && window.chrome.webview;
+      if (!ps.length && wv && wv.postMessageWithAdditionalObjects && window.pywebview && window.pywebview.api && window.pywebview.api.dropped_paths) {
+        wv.postMessageWithAdditionalObjects("FilesDropped", ev.dataTransfer.files);
+        Ne("dropped_paths").then((p) => p && p.length && window.__dropFiles(p, false), () => {});
+      }
     }));
   async function __tvPickImport() {
     let p = await Ne("pick_file", "dds");

@@ -189,8 +189,19 @@ class Api:
     def describe(self, path):
         return {"name": kf_vfs.display_name(path), "where": kf_vfs.describe(path)}
 
+    @staticmethod
+    def _is_disk_picture(path):
+        import kf_tex
+        return bool(path) and not kf_vfs.is_virtual(path) and kf_tex.is_image(path)
+
     def dds_info(self, path):
         try:
+            if self._is_disk_picture(path):                  # a picture: what it will be saved as, without converting it now
+                import kf_tex
+                from PIL import Image
+                im = Image.open(path)
+                alpha = im.mode in ("RGBA", "LA", "PA", "La", "RGBa") or (im.mode == "P" and "transparency" in im.info)
+                return {"w": kf_tex._pow2(im.width), "h": kf_tex._pow2(im.height), "fmt": "DXT5" if alpha else "DXT1"}
             d = read_dds(kf_vfs.read_bytes(path), kf_vfs.display_name(path))
             return {"w": d["width"], "h": d["height"], "fmt": d["fourcc"]}
         except Exception as e:  # noqa: BLE001
@@ -1465,6 +1476,17 @@ class Api:
         return {"ok": True, "old": old_pkg, "new": new_pkg}
 
     # -- files ----------------------------------------------------------------
+    def dropped_paths(self):
+        """Full paths of the files just dropped on the window. The page posts the dropped File objects to
+        WebView2 ("FilesDropped") right before this call, and pywebview collects their paths in _dnd_state."""
+        try:
+            from webview.dom import _dnd_state
+        except Exception:  # noqa: BLE001
+            return []
+        paths = [p for _n, p in _dnd_state["paths"]]
+        _dnd_state["paths"].clear()
+        return paths
+
     def pick_files(self, kind="wav"):
         """Several files at once (voicelines)."""
         start = self._last_dir.get(kind) or HERE
@@ -1650,13 +1672,41 @@ class Api:
         except Exception as e:  # noqa: BLE001
             return {"error": str(e)}
 
+    def image_thumb(self, path, size=64):
+        """A small PNG of a picture file (the Texture Viewer tile). Skips the DXT conversion the full load does."""
+        try:
+            import kf_tex
+            from PIL import Image
+            if not kf_tex.is_image(path) or kf_vfs.is_virtual(path):
+                return {"error": "not a picture file"}
+            im = Image.open(path)
+            w, h = im.size
+            im.draft("RGB", (size * 2, size * 2))           # JPEG: decode at reduced size
+            im = im.convert("RGBA")
+            im.thumbnail((size, size), Image.BILINEAR)
+            buf = io.BytesIO()
+            im.save(buf, "PNG", compress_level=1)
+            return {"data": base64.b64encode(buf.getvalue()).decode(), "size": [kf_tex._pow2(w), kf_tex._pow2(h)]}
+        except Exception as e:  # noqa: BLE001
+            return {"error": str(e)}
+
     def load_dds_png(self, path):
         try:
             from PIL import Image
-            img = Image.open(io.BytesIO(kf_vfs.read_bytes(path))).convert("RGBA")
+            size = None
+            if self._is_disk_picture(path):                  # shown as it is; it becomes a .dds only when saved
+                import kf_tex
+                img = Image.open(path)
+                size = [kf_tex._pow2(img.width), kf_tex._pow2(img.height)]
+                if os.path.splitext(path)[1].lower() in (".png", ".jpg", ".jpeg", ".gif", ".bmp"):
+                    with open(path, "rb") as fh:             # the browser decodes these itself: no re-encoding
+                        return {"data": base64.b64encode(fh.read()).decode(), "size": size}
+                img = img.convert("RGBA")
+            else:
+                img = Image.open(io.BytesIO(kf_vfs.read_bytes(path))).convert("RGBA")
             buf = io.BytesIO()
             img.save(buf, "PNG", compress_level=1)          # lossless; only goes to the view, so speed over size
-            return {"data": base64.b64encode(buf.getvalue()).decode()}
+            return {"data": base64.b64encode(buf.getvalue()).decode(), "size": size}
         except Exception as e:  # noqa: BLE001
             return {"error": "can't preview %s: %s" % (os.path.basename(path), e)}
 
@@ -2451,17 +2501,14 @@ def main():
                                    width=1600, height=920, min_size=(1280, 760), background_color="#0c0c0c")
     api._window = window
 
-    def on_drop(e):
-        """Files dragged from the disk onto the window: the page gets their full paths."""
-        files = ((e.get("dataTransfer") or {}).get("files")) or []
-        paths = [f.get("pywebviewFullPath") for f in files if f.get("pywebviewFullPath")]
-        if paths:
-            window.evaluate_js("window.__dropFiles && window.__dropFiles(%s)" % json.dumps(paths))
-
     def setup(win):
+        # Files dragged from the disk: the page's own drop listener posts the File objects to WebView2 and then
+        # asks Api.dropped_paths() for their full paths. pywebview's DOM drop event (document.events.drop) is not
+        # used: it serializes the whole event, document tree included, to JSON (~90 MB) and takes seconds.
+        # pywebview only collects the paths of a "FilesDropped" message while a drop listener is counted.
         try:
-            from webview.dom import DOMEventHandler
-            win.dom.document.events.drop += DOMEventHandler(on_drop, True, False)
+            from webview.dom import _dnd_state
+            _dnd_state["num_listeners"] = max(1, _dnd_state["num_listeners"])
         except Exception:  # noqa: BLE001  (older pywebview: the page uses the dropped file paths itself, or the menu import)
             pass
 
