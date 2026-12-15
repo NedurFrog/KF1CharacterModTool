@@ -24360,7 +24360,12 @@ void main() {
           e.ok && e.thumb
             ? `<div class="icon"><img src="${e.thumb}" alt=""></div>`
             : `<div class="icon">${e.ok ? "&#10003;" : "&#10007;"}</div>`;
-        ((t.innerHTML = `${i}<div class="body"><div class="t"><span class="nm ${e.ok ? "" : "missing"}">${Ve(e.name)}</span></div></div>`),
+        ((t.oncontextmenu = (r) => {
+          if (e.id !== "sleeves" || A.sleevesCustom) return;
+          let o = (A.officialSleeves || []).find((x) => A.sleeveRef && x.ref.toLowerCase() === A.sleeveRef.toLowerCase());
+          o && o.dds && (r.preventDefault(), Bv(r.clientX, r.clientY, [["Export", () => __tvExport([o.dds])]]));
+        }),
+        (t.innerHTML = `${i}<div class="body"><div class="t"><span class="nm ${e.ok ? "" : "missing"}">${Ve(e.name)}</span></div></div>`),
           (t.onclick = () => {
             __openDetail(e.id);
           }));
@@ -26321,21 +26326,11 @@ void main() {
   // Nothing in the character changes: slots keep pointing at the texture they had.
   async function __tvExport(texs) {
     let items = texs.map((p) => ({ path: p, name: __texName(p) })),
-      fmt = null,
-      target;
-    if (items.length > 1) {
-      fmt = await new Promise((res) =>
-        Tt(
-          "Export " + items.length + " textures",
-          `<div class="dgrid" style="margin-top:12px"><span class="lbl2">Format</span><select class="kcombo" id="kdFmt">${[["dds", "DDS"], ["png", "PNG"], ["tga", "TGA"], ["jpg", "JPG"], ["bmp", "BMP"], ["tif", "TIFF"], ["gif", "GIF"]].map((f) => `<option value="${f[0]}">${f[1]}</option>`).join("")}</select></div>`,
-          [{ label: "CANCEL", onClick: () => res(null) }, { label: "EXPORT", primary: !0, onClick: () => res(ee("kdFmt").value) }],
-        ),
-      );
-      if (!fmt) return;
-    }
-    let pick = await Ne("export_pick", items[0].name, items.length > 1);
+      pick = await Ne("export_pick", items.length > 1 ? items.length + " textures" : items[0].name, items.length > 1);
     if (pick.error) return Tt("Export", `<div class="e">${Ve(pick.error)}</div>`, [{ label: "OK", primary: !0 }]);
-    if (!(target = pick.path)) return;
+    let target = pick.path,
+      fmt = pick.fmt;
+    if (!target) return;
     let c = await Ne("export_check", items, target, fmt);
     if (c.error) return Tt("Export", `<div class="e">${Ve(c.error)}</div>`, [{ label: "OK", primary: !0 }]);
     let go = async () => {
@@ -26789,7 +26784,7 @@ void main() {
           mats = sel.filter((x) => __isMat(x));
         if (!texs.length && !mats.length) return;
         return Bv(ev.clientX, ev.clientY, [
-          ...(texs.length ? [["Export", () => __tvExport(texs)]] : []),
+          ...(texs.length ? [[texs.length > 1 ? "Export " + texs.length + " textures" : "Export", () => __tvExport(texs)]] : []),
           ...(sel.length === 1 ? [["Rename", () => (__isMat(sel[0]) ? __tvRenameMat(sel[0]) : __tvRenameTex(sel[0]))]] : []),
           ["Delete", () => __tvDelete(sel)],
         ]);

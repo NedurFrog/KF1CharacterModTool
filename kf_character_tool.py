@@ -1324,46 +1324,43 @@ class Api:
             return {"error": "can't preview %s: %s" % (os.path.basename(path), e)}
 
     # -- export a texture to a picture file ---------------------------------------
-    EXPORT_FORMATS = {"dds": "DDS texture (*.dds)", "png": "PNG image (*.png)", "tga": "Targa image (*.tga)",
-                      "jpg": "JPEG image (*.jpg;*.jpeg)", "bmp": "Bitmap (*.bmp)", "tif": "TIFF image (*.tif;*.tiff)",
-                      "gif": "GIF image (*.gif)"}
-    EXPORT_NO_ALPHA = ("jpg", "gif")                       # formats that can't keep the alpha channel
+    EXPORT_FORMATS = {"png": "PNG image (*.png)", "jpg": "JPEG image (*.jpg;*.jpeg)", "dds": "DDS texture (*.dds)",
+                      "tga": "Targa image (*.tga)", "tif": "TIFF image (*.tif;*.tiff)", "bmp": "Bitmap (*.bmp)"}
+    EXPORT_NO_ALPHA = ("jpg",)                             # formats that can't keep the alpha channel
 
     @staticmethod
     def _export_fmt(path):
         ext = os.path.splitext(path)[1].lower().lstrip(".")
-        return {"jpeg": "jpg", "tiff": "tif"}.get(ext, ext) if ext in ("dds", "png", "tga", "jpg", "jpeg", "bmp", "tif", "tiff", "gif") else None
+        ext = {"jpeg": "jpg", "tiff": "tif"}.get(ext, ext)
+        return ext if ext in ("png", "jpg", "dds", "tga", "tif", "bmp") else None
 
-    def export_pick(self, name, folder=False):
-        """Where to put the export: a file name (one texture, the extension picks the format) or a folder (several)."""
+    def export_pick(self, name, multi=False):
+        """A Save dialog. One texture: the file to write. Several: the folder it is in is used, and the extension
+        picks the format (every texture is written there under its own name)."""
         start = self._last_dir.get("export") or self._last_dir.get("dds") or HERE
+        base = re.sub(r'[<>:"/\\|?*]', "_", re.sub(r"\.(dds|png|jpe?g|tga|tiff?|bmp)$", "", name or "texture", flags=re.I))
         try:
             if self._window is not None:
                 import webview
                 FD = getattr(webview, "FileDialog", None)
-                if folder:
-                    mode = FD.FOLDER if FD else webview.FOLDER_DIALOG
-                    res = self._window.create_file_dialog(mode, directory=start)
-                else:
-                    mode = FD.SAVE if FD else webview.SAVE_DIALOG
-                    base = re.sub(r'[<>:"/\\|?*]', "_", re.sub(r"\.(dds|png|jpe?g|tga|tiff?|bmp|gif)$", "", name or "texture", flags=re.I))
-                    res = self._window.create_file_dialog(mode, directory=start, save_filename=base + ".dds",
-                                                          file_types=tuple(self.EXPORT_FORMATS.values()))
+                mode = FD.SAVE if FD else webview.SAVE_DIALOG
+                res = self._window.create_file_dialog(mode, directory=start, save_filename=base + ".png",
+                                                      file_types=tuple(self.EXPORT_FORMATS.values()))
                 path = (res[0] if res else None) if isinstance(res, (list, tuple)) else res
             else:
                 import tkinter
                 from tkinter import filedialog
                 root = tkinter.Tk(); root.withdraw(); root.attributes("-topmost", True)
-                path = filedialog.askdirectory(initialdir=start) if folder else filedialog.asksaveasfilename(initialdir=start, initialfile=(name or "texture") + ".dds")
+                path = filedialog.asksaveasfilename(initialdir=start, initialfile=base + ".png")
                 root.destroy()
         except Exception as e:  # noqa: BLE001
             return {"error": str(e)}
         if not path:
             return {"path": None}
-        self._last_dir["export"] = path if folder else os.path.dirname(path)
-        if not folder and not self._export_fmt(path):
-            path += ".dds"
-        return {"path": path}
+        if not self._export_fmt(path):
+            path += ".png"
+        self._last_dir["export"] = os.path.dirname(path)
+        return {"path": os.path.dirname(path) if multi else path, "fmt": self._export_fmt(path)}
 
     @staticmethod
     def _export_source(path):
@@ -1427,8 +1424,6 @@ class Api:
                     im.load()
                     if fmt == "jpg":
                         im.convert("RGB").save(dest, "JPEG", quality=95)
-                    elif fmt == "gif":
-                        im.convert("RGB").quantize(256).save(dest, "GIF")
                     else:
                         im.convert("RGBA").save(dest, {"png": "PNG", "tga": "TGA", "bmp": "BMP", "tif": "TIFF"}[fmt])
                 done += 1
