@@ -1017,7 +1017,7 @@ def change_pack(job, log=print):
     if fresh:
         from kf_utx import build_utx
         open(utx, "wb").write(build_utx([], []))
-    tmpdir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "temp", "pack")
+    tmpdir = os.path.join(__import__("kf_paths").APP_DIR, "temp", "pack")
     saved = backup([ukx, utx], os.path.join(tmpdir, "backup"))
     import contextlib
     stack = contextlib.ExitStack()

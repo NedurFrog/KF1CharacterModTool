@@ -11,8 +11,9 @@ import re
 import sys
 
 FROZEN = getattr(sys, "frozen", False)
-BASE = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
-APP_DIR = os.path.dirname(sys.executable) if FROZEN else os.path.dirname(os.path.abspath(__file__))
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))          # the folder above src
+BASE = getattr(sys, "_MEIPASS", _ROOT)
+APP_DIR = os.path.dirname(sys.executable) if FROZEN else _ROOT
 ASSETS = os.path.join(BASE, "assets")
 WEB = os.path.join(BASE, "web")
 # vanilla .upl files that can not be used in the game: never read, listed or offered anywhere

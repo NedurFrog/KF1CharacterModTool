@@ -13,10 +13,10 @@ python -m PyInstaller --noconfirm --clean --windowed --onedir --name KFCharacter
   --exclude-module unittest --exclude-module pydoc --exclude-module PIL._avif --exclude-module PIL._webp ^
   --exclude-module PIL._imagingcms --exclude-module PIL._imagingtk --exclude-module PIL.ImageTk --exclude-module numpy ^
   --exclude-module _ssl --exclude-module _hashlib --exclude-module _lzma --exclude-module _bz2 ^
-  --paths "%~dp0stubs" --optimize 2 ^
+  --paths "%~dp0stubs" --paths "%~dp0src" --optimize 2 ^
   --distpath "%~dp0App" ^
   --workpath "%TEMP%\KFCharacterTool_build" --specpath "%TEMP%\KFCharacterTool_build" ^
-  kf_character_tool.py
+  src\kf_character_tool.py
 if errorlevel 1 goto fail
 echo.
 echo Done: App\KFCharacterTool\KFCharacterTool.exe

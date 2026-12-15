@@ -15,4 +15,4 @@ if errorlevel 1 (
     exit /b
   )
 )
-start "" pythonw kf_character_tool.py
+start "" pythonw src\kf_character_tool.py
