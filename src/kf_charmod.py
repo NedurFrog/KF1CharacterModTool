@@ -181,14 +181,16 @@ def compact(v):
     return bytes(out)
 
 
-def build_uax(sounds, groups, outers=None):
+def build_uax(sounds, groups, outers=None, sound_outers=None):
     """sounds: list of (object_name, wav_bytes)
     groups: list of (group_name, [object_name, ...])
     outers: optional {group_name: sub-package name} - groups that live in a package inside the .uax
             (character packs reference e.g. KF_PackVoice.Character.X_MEDIC)
+    sound_outers: optional {object_name: sub-package name} - the sounds themselves sit in the package of their group
     Returns the .uax file bytes."""
     outers = {g: o for g, o in (outers or {}).items() if o}
-    subpkgs = list(dict.fromkeys(outers.values()))
+    sound_outers = {s: o for s, o in (sound_outers or {}).items() if o}
+    subpkgs = list(dict.fromkeys(list(outers.values()) + list(sound_outers.values())))
     names, name_index = [], {}
 
     def nm(s, flags=NAME_FLAGS_OBJ):
@@ -227,7 +229,7 @@ def build_uax(sounds, groups, outers=None):
         exports.append((cls_package, p, "pkg", None, 0))
         pkg_index[p] = len(exports)
     for obj, data in sounds:
-        exports.append((cls_sound, obj, "snd", data, 0))
+        exports.append((cls_sound, obj, "snd", data, pkg_index.get(sound_outers.get(obj), 0)))
         export_index[obj.lower()] = len(exports)       # 1-based reference
     for g, members in groups:
         exports.append((cls_group, g, "grp", members, pkg_index.get(outers.get(g), 0)))

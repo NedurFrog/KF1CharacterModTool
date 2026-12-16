@@ -38,6 +38,29 @@ def is_official_ukx(stem):
     return bool(OFFICIAL_UKX.match(s)) or s in OFFICIAL_UKX_EXTRA
 
 
+OFFICIAL_UTX = re.compile(
+    r"(kf(characters|fonts|gui|interfacecontent|killmenow|levelpreviews|mapendtextures|materials|patch2|portraits"
+    r"|storygame_tex|thumbs|urbanskin|x|zed_fx_t|portal_t)"
+    r"|kf_(dlc|fx_.*|ijc_.*|interfaceart_tex|mac10mptex|rachelc_mat|sirensbelch_t|soldier.*_t|solider.*_t|specimens_.*"
+    r"|swansong_tex|weapons.*|icetunnel_t|generic_t|gore_trip_t_two))$")
+
+
+def is_official_utx(stem):
+    """One of Killing Floor's own texture packages (the official sleeves live in them)."""
+    return bool(OFFICIAL_UTX.match(stem.lower()))
+
+
+def is_official_uax(fname):
+    """One of Killing Floor's own sound packages (its character voicepacks included)."""
+    import kf_character_tool
+    f = fname.lower() if fname.lower().endswith(".uax") else fname.lower() + ".uax"
+    return f in kf_character_tool.Api.OFFICIAL_UAX or f in kf_character_tool.Api.OFFICIAL_VOICE
+
+
+def _official(folder, p):
+    return is_official_ukx(p) if folder == "Animations" else is_official_utx(p)
+
+
 # ----------------------------------------------------------------------------
 # what is in the packages
 # ----------------------------------------------------------------------------
@@ -466,6 +489,30 @@ def restore_upl(kf_dir, upl, keep_mod=True):
     with open(path, "w", encoding="latin-1", newline="\r\n") as fh:
         # the mod's line stays as /ModPlayer=: the character remains in the list and Undo can put it back
         fh.write("[Public]\n" + original + "\n" + ("/Mod" + active + "\n" if active and keep_mod else ""))
+
+
+def restore_slots_of(kf_dir, pkg, log):
+    """A character package was deleted: every vanilla slot whose active line uses a mesh of it goes back to the game's
+    own character (the mod's line is not remembered). Returns the .upl files that were restored."""
+    system = os.path.join(kf_dir, "System")
+    done = []
+    if not os.path.isdir(system):
+        return done
+    pat = re.compile(r"mesh=%s\." % re.escape(pkg.lower()))
+    for f in sorted(os.listdir(system)):
+        if not f.lower().endswith(".upl"):
+            continue
+        lines = open(os.path.join(system, f), encoding="latin-1").read().splitlines()
+        active = next((l for l in lines if l.strip().lower().startswith("player=(")), None)
+        if active and pat.search(active.lower().replace('"', "").replace(" ", "")):
+            try:
+                restore_upl(kf_dir, f, False)
+            except RuntimeError as e:
+                log("  %s: %s" % (f, e))
+                continue
+            done.append(f)
+            log("  %s: back to the game's own character" % f)
+    return done
 
 
 def forget_modplayer(kf_dir, share, removed, log):
@@ -1240,6 +1287,25 @@ def create_collection(kf_dir, share, jobs, log, removed=()):
 
 
 def _create_collection(kf_dir, share, jobs, log, removed=()):
+    real_log, step = log, [0]
+    total = max(1, 2 * len(jobs))
+
+    def mark(pct, text):                    # "@@<percent>|<file>": the progress box reads these, the Log tab never sees them
+        real_log("@@%d|%s" % (pct, text))
+
+    def log(line):                          # noqa: F811 - the same log, plus progress marks taken from what it says
+        m = re.match(r"\s*(\S+)\\Classes: (.*)$", line)
+        if m:
+            step[0] += 1
+            mark(5 + int(35 * step[0] / total), "%s\\Classes\\%s" % (m.group(1), m.group(2).split(", ")[-1]))
+        elif "running UCC make" in line:
+            mark(45, "%s.u, %sSP.u" % (share, share))
+        else:
+            m = re.match(r"\s*wrote System\\(.+?) \(", line)
+            if m:
+                mark(90 if m.group(1).lower() == share.lower() + ".u" else 95, "System\\" + m.group(1))
+        real_log(line)
+    mark(2, "Checking %s" % share)
     names = [j["name"] for j in jobs]
     lost = shared_check(kf_dir, share, names)
     if lost:
@@ -1266,12 +1332,10 @@ def _create_collection(kf_dir, share, jobs, log, removed=()):
     if bad:
         raise _sound_refs_error(bad)
     compile_packages(kf_dir, [share, share + "SP"], log)
-    for j in jobs:
-        for u in list_upls(kf_dir, share):
-            if u["ours"] and (u.get("species") or "").endswith("." + j["name"] + "Species"):
-                write_upl(kf_dir, u["file"], assign_fields(j, share + ".%sSpecies" % j["name"]), log)
+    # a collection is its own pair of packages: the .upl lines (vanilla slots) keep pointing at each character's own compile
     if removed:
         forget_modplayer(kf_dir, share, removed, log)
+    mark(100, "")
 
 
 def assign_fields(job, species):
@@ -1401,6 +1465,42 @@ def delete_mod(kf_dir, entry, with_assets, log):
     return plan
 
 
+def delete_collection(kf_dir, name, log):
+    """Delete a character collection: <name>.u and <name>SP.u (Recycle Bin). Slots that use one of its characters go back
+    to the game's own character and no .upl keeps a remembered line of it. The characters' own packages, textures,
+    meshes and voicepacks are not touched."""
+    pkgs = [os.path.splitext(os.path.basename(_u_path(kf_dir, p)))[0] for p in (name, name + "SP") if _u_path(kf_dir, p)]
+    if not pkgs:
+        raise RuntimeError("System\\%s.u was not found" % name)
+    low = name.lower()
+    pat = re.compile(r"species=(%s|%ssp)\." % (re.escape(low), re.escape(low)))
+    norm = lambda l: l.lower().replace('"', "").replace(" ", "")
+    system = os.path.join(kf_dir, "System")
+    for f in sorted(os.listdir(system)):
+        if not f.lower().endswith(".upl"):
+            continue
+        path = os.path.join(system, f)
+        lines = open(path, encoding="latin-1").read().splitlines()
+        active = [l for l in lines if l.strip().lower().startswith("player=(") and pat.search(norm(l))]
+        remembered = [l for l in lines if l.strip().lower().startswith("/modplayer=(") and pat.search(norm(l))]
+        if active:
+            restore_upl(kf_dir, f, False)
+            log("  %s: back to the game's own character" % f)
+        elif remembered:
+            keep = [l for l in lines if l not in remembered]
+            with open(path, "w", encoding="latin-1", newline="\r\n") as fh:
+                fh.write("\n".join(keep) + "\n")
+            log("  %s: forgot the removed characters" % f)
+    for p in pkgs:                                       # compile working folders: gone without a trace
+        for d in (os.path.join(kf_dir, p), os.path.join(kf_dir, p + "_bak")):
+            if os.path.isdir(d):
+                shutil.rmtree(d, ignore_errors=True)
+    files = [os.path.join(system, p + ".u") for p in pkgs]
+    _recycle(files)
+    for f in files:
+        log("  removed %s" % os.path.relpath(f, kf_dir))
+
+
 def make_mod_folder(kf_dir, mode, entry, dest, log):
     """<dest>\\KF_<Name>\\<Name>_KFMod (or _KFModSP) with Animations, Textures, Sounds and System -
     everything the mod needs, laid out like the game folder."""
@@ -1424,9 +1524,9 @@ def make_mod_folder(kf_dir, mode, entry, dest, log):
     tex_pkg = (entry.get("body") or "").split(".")[0]
     for folder, ext, p in (("Animations", ".ukx", mesh_pkg), ("Textures", ".utx", tex_pkg)):
         f = os.path.join(kf_dir, folder, p + ext)
-        if p and os.path.isfile(f):
+        if p and os.path.isfile(f) and not _official(folder, p):          # the game's own files are never copied
             copies.append((f, os.path.join(folder, p + ext)))
-    if info["uax"] and os.path.isfile(os.path.join(kf_dir, "Sounds", info["uax"])):
+    if info["uax"] and os.path.isfile(os.path.join(kf_dir, "Sounds", info["uax"])) and not is_official_uax(info["uax"]):
         copies.append((os.path.join(kf_dir, "Sounds", info["uax"]), os.path.join("Sounds", info["uax"])))
     upls = []
     if not sp:
@@ -1451,10 +1551,10 @@ def _asset_copies(kf_dir, entry, copies, seen):
     tex_pkg = (entry.get("body") or "").split(".")[0]
     for folder, ext, p in (("Animations", ".ukx", mesh_pkg), ("Textures", ".utx", tex_pkg)):
         f = os.path.join(kf_dir, folder, p + ext)
-        if p and os.path.isfile(f) and f.lower() not in seen:
+        if p and os.path.isfile(f) and f.lower() not in seen and not _official(folder, p):      # the game's own files are never copied
             seen.add(f.lower()); copies.append((f, os.path.join(folder, p + ext)))
     uax = mod_info(kf_dir, entry)["uax"]
-    f = os.path.join(kf_dir, "Sounds", uax) if uax else None
+    f = os.path.join(kf_dir, "Sounds", uax) if uax and not is_official_uax(uax) else None
     if f and os.path.isfile(f) and f.lower() not in seen:
         seen.add(f.lower()); copies.append((f, os.path.join("Sounds", uax)))
 

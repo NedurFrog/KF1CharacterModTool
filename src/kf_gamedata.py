@@ -162,6 +162,10 @@ def _list_characters_raw(kf_dir):
         for k, v in entry.items():
             if v and not cur.get(k):
                 cur[k] = v
+        seen_in = cur.setdefault("_pk", [])        # every package that holds this character (it can sit in several collections)
+        for p in ((entry.get("species") or "").split(".")[0], os.path.splitext(entry.get("source") or "")[0] if (entry.get("source") or "").lower().endswith(".u") else ""):
+            if p and p.lower() not in (x.lower() for x in seen_in):
+                seen_in.append(p)
         chars[key] = cur
 
     # server-side records (PlayerRecordClass) in custom .u files
@@ -197,6 +201,8 @@ def _list_characters_raw(kf_dir):
     # species nothing registers (no character record, no .upl line): still a character if its
     # package uses a mesh package in Animations - take the mesh, textures and portrait from there
     covered = {(c.get("species") or "").lower() for c in chars.values()}
+    covered_cls = {(c.get("species") or "").split(".")[-1].lower() for c in chars.values() if c.get("species")}
+    covered_cls |= {(c.get("record") or "").lower() + "species" for c in chars.values() if c.get("record")}
     from kf_ukxmesh import package_index
     for pkg, path in small.items():
         try:
@@ -208,7 +214,7 @@ def _list_characters_raw(kf_dir):
             if cname != "Class" or not cls_name.lower().endswith("species"):
                 continue
             sp = pkg_name + "." + cls_name
-            if sp.lower() in covered:
+            if sp.lower() in covered or cls_name.lower() in covered_cls:   # the same species class in another collection
                 continue
             for _, iout, iname in imps:
                 if iout != 0:
@@ -285,6 +291,14 @@ def _list_characters_raw(kf_dir):
                     c["sleeves"] = _class_default_object(upath, scls, "SleeveTexture")
                 except Exception:  # noqa: BLE001
                     pass
+        colls = []                                   # the shared packages (neither <Name>Mod nor <Name>ModSP) it is in
+        for p in c.pop("_pk", []):
+            if re.match(r"^(.+?)Mod(SP)?$", p) or p.lower() not in small:
+                continue
+            base = p[:-2] if p.lower().endswith("sp") and p[:-2].lower() in small else p
+            if base.lower() not in (x.lower() for x in colls):
+                colls.append(base)
+        c["colls"] = colls
         out.append(c)
     out.sort(key=lambda c: c["label"].lower())
     return out

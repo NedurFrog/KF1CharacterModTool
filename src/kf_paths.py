@@ -82,6 +82,43 @@ def load_project(name):
         return None
 
 
+TEX_SOURCES = os.path.join(os.path.dirname(SETTINGS), "tex_sources.json")
+
+
+def _load_sources():
+    try:
+        with open(TEX_SOURCES, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return {}
+
+
+def remember_source(ref, path):
+    """The picture file a texture of a package was made from: {"Pkg.Group.Name" (lower case): path}. Kept only on this
+    computer, so Reimport can write the file's current look into the .utx again."""
+    try:
+        if not ref or not path or not os.path.isfile(path):
+            return
+        d = _load_sources()
+        key = ref.lower()
+        if d.get(key) == path:
+            return
+        d[key] = path
+        os.makedirs(os.path.dirname(TEX_SOURCES), exist_ok=True)
+        with open(TEX_SOURCES, "w", encoding="utf-8") as fh:
+            json.dump(d, fh, indent=1)
+    except OSError:
+        pass
+
+
+def source_of(ref):
+    """ref: "Pkg.Group.Name" or "Pkg.Name" (a character package has no group) - with or without the kfgame: prefix."""
+    d = _load_sources()
+    ref = (ref or "").split(":", 1)[-1].lower()
+    parts = ref.split(".")
+    return d.get(ref) or (len(parts) == 3 and d.get(parts[0] + "." + parts[2])) or None
+
+
 def _steam_roots():
     roots = []
     try:

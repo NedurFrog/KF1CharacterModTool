@@ -19,6 +19,7 @@ import time
 
 import kf_charmod as cm
 import kf_guid
+import kf_paths
 from ue2pkg import load as load_pkg, R
 
 
@@ -503,6 +504,7 @@ def _pack_character_objects(job, log):
         h = hashlib.sha1(data).hexdigest()
         if h in by_hash:
             by_key[key] = by_hash[h]
+            kf_paths.remember_source("%s.%s.%s" % (tex_pkg, char, by_key[key]), path)
             return by_key[key]
         if path == cb.PLACEHOLDER["mask"]:
             want = char + "_M"
@@ -513,6 +515,7 @@ def _pack_character_objects(job, log):
         taken.add(name.lower())
         textures.append((name, data, flags or {}))
         by_key[key] = by_hash[h] = name
+        kf_paths.remember_source("%s.%s.%s" % (tex_pkg, char, name), path)
         return name
 
     finals = []
@@ -556,12 +559,14 @@ def _pack_character_objects(job, log):
                 taken.add(nm.lower())
                 textures.append((nm, kf_vfs.read_bytes(p), {}))
                 by_key[p.lower()] = nm
+                kf_paths.remember_source("%s.%s.%s" % (tex_pkg, char, nm), p)
     data = build_utx(textures, materials)
     log("  %s: %d textures, %d materials" % (char, len(textures), len(materials)))
     return data, ["%s.%s.%s" % (tex_pkg, char, f) for f in finals]
 
 
 def _mesh_lines(m):
+    import kf_charbuild as cb
     n = m["name"]
     sx, sy, sz = m["scale"]
     ox, oy, oz = m["origin"]
@@ -571,7 +576,7 @@ def _mesh_lines(m):
              "#exec MESHMAP SCALE MESHMAP=%s X=%.4f Y=%.4f Z=%.4f" % (n, sx, sy, sz),
              "#exec MESH DEFAULTANIM MESH=%s ANIM=Soldier_Animations_Trip" % n]
     for i, mat in enumerate(m["materials"]):
-        lines.append("#exec MESHMAP SETTEXTURE MESHMAP=%s NUM=%d TEXTURE=%s" % (n, i, mat))
+        lines.append("#exec MESHMAP SETTEXTURE MESHMAP=%s NUM=%d TEXTURE=%s" % (n, i, cb.settexture_ref(mat)))
     return lines
 
 
@@ -616,9 +621,39 @@ def mesh_signature(path, mesh):
     with open(path, "rb") as fh:
         fh.seek(base)
         seg = fh.read(size)
+    sig = _array_shapes(seg, base)
+    mats = sigs_mats(path, mesh)
+    return sig, mats
+
+
+def _lazy_array_starts(seg, base):
+    """Every position p (0 <= p <= len - 6) whose int32 could be a lazy array's end offset inside the
+    object (p + 5 <= value - base <= len), in order. Such a value is positive and below 2**31, so
+    its two high bytes (seg[p + 2:p + 4]) are one of (base + 5) >> 16 .. (base + len) >> 16: only
+    the places those byte pairs occur are looked at, instead of unpacking every position."""
+    n = len(seg)
+    lo, hi = base + 5, base + n
+    if lo < 0 or hi >= 1 << 31:
+        return range(0, n - 5)
+    found = []
+    unpack = struct.unpack_from
+    for h in range(lo >> 16, (hi >> 16) + 1):
+        pat = struct.pack("<H", h)
+        j = seg.find(pat, 2)
+        while 0 <= j <= n - 4:
+            p = j - 2
+            if lo + p <= unpack("<i", seg, p)[0] <= hi:
+                found.append(p)
+            j = seg.find(pat, j + 1)
+    found.sort()
+    return found
+
+
+def _array_shapes(seg, base):
+    """(count, element size) of the lazy arrays found in a mesh's bytes (see mesh_signature)."""
     sig = []
     n = len(seg)
-    for p in range(0, n - 5):
+    for p in _lazy_array_starts(seg, base):
         end = struct.unpack_from("<i", seg, p)[0] - base
         if not p + 5 <= end <= n:
             continue
@@ -634,8 +669,7 @@ def mesh_signature(path, mesh):
                     break
         if cnt and (end - q) % cnt == 0 and (end - q) // cnt in (2, 4, 8, 10, 12, 16, 20, 24, 28, 32, 40):
             sig.append((cnt, (end - q) // cnt))
-    mats = sigs_mats(path, mesh)
-    return sig, mats
+    return sig
 
 
 def _import_classes(ukx):
@@ -1010,12 +1044,15 @@ def change_pack(job, log=print):
     utx = os.path.join(kf, "Textures", job["tex_pkg"] + ".utx")
     if not os.path.isfile(utx) and os.path.isfile(ukx) and mode == "save":
         return save_internal(job, log)
-    fresh = mode == "add" and not os.path.exists(ukx) and not os.path.exists(utx)     # a new, empty pack gets its first character
+    fresh = mode == "add" and not os.path.exists(ukx)     # a new, empty pack gets its first character (a texture package left behind by a deleted pack does not count)
     for p in (ukx, utx):
         if not fresh and not os.path.isfile(p):
             raise PackError("%s is not in your Killing Floor folder" % os.path.relpath(p, kf))
     if fresh:
         from kf_utx import build_utx
+        if os.path.isfile(utx):                       # left over from a pack that was deleted: out of the way (Recycle Bin), it is not part of this new pack
+            import kf_compile
+            kf_compile._recycle([utx])
         open(utx, "wb").write(build_utx([], []))
     tmpdir = os.path.join(__import__("kf_paths").APP_DIR, "temp", "pack")
     saved = backup([ukx, utx], os.path.join(tmpdir, "backup"))
@@ -1032,7 +1069,6 @@ def change_pack(job, log=print):
         others = [n for n in names if n != char]
         if mode == "delete" and not others:
             raise PackError("the pack would be empty - use Delete Character Pack instead")
-        sigs = {n: mesh_signature(ukx, n) for n in others}
         before = texture_fingerprints(utx, char)
         new_utx, mesh = None, None
         ref = job.get("ref_finals")             # Duplicate: the mesh uses the source pack's textures, none are copied
@@ -1085,7 +1121,9 @@ def change_pack(job, log=print):
             log("  %s: mesh unchanged, textures saved" % char)
         else:
             # --- meshes: the others loaded as they are, this one imported (or left out) ---
-            lines = ["class %s extends Object;" % cb.BUILD_PKG, "",
+            # (what the others hold is only needed here: the pack's .ukx is still the file it was)
+            sigs = {n: mesh_signature(ukx, n) for n in others}
+            lines =["class %s extends Object;" % cb.BUILD_PKG, "",
                      r"#exec OBJ LOAD FILE=..\Animations\%s.ukx" % cb.DEFAULT_ANIM_PKG,
                      r"#exec OBJ LOAD FILE=..\Textures\%s.utx" % job["tex_pkg"]]
             for rp in job.get("ref_pkgs") or []:

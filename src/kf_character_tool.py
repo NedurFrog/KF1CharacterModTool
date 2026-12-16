@@ -14,6 +14,7 @@ import struct
 import sys
 import subprocess
 import threading
+import time
 import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -468,14 +469,34 @@ class Api:
 
     WEAPON3RD_UKX = "KF_Weapons3rd_Trip.ukx"
 
+    def _w3_index(self):
+        """{mesh name: .ukx file name} of the third-person weapon packages (KF_Weapons3rd*_Trip / _IJC; not the camo / gold skins)."""
+        if getattr(self, "_w3_for", None) == cm.KF_DIR:
+            return self._w3
+        idx = {}
+        anim = os.path.join(cm.KF_DIR or "", "Animations")
+        for f in sorted(os.listdir(anim)) if os.path.isdir(anim) else []:
+            if re.match(r"^KF_Weapons3rd\d*_(Trip|IJC)\.ukx$", f, re.I):
+                try:
+                    for e in kf_ukxmesh.package_index(os.path.join(anim, f))[2]:
+                        if e[0] == "SkeletalMesh":
+                            idx.setdefault(e[1], f)
+                except Exception:  # noqa: BLE001
+                    pass
+        self._w3, self._w3_for = idx, cm.KF_DIR
+        return idx
+
+    def weapon3rd_list(self):
+        """The third-person weapon meshes of the game (Knife_3rd, AK47_3rd ...)."""
+        return sorted(self._w3_index())
+
     def weapon3rd(self, name):
         """A third-person weapon (Knife_3rd, Single9mm_3rd, Dual9mm_3rd) with its game textures,
         mesh Scale and RotOrigin - what KnifeAttachment / SingleAttachment / DualiesAttachment show."""
-        if name not in ("Knife_3rd", "Single9mm_3rd", "Dual9mm_3rd"):
+        fname = self._w3_index().get(name)
+        if not fname:
             return {"error": "unknown weapon"}
-        ukx = os.path.join(cm.KF_DIR or "", "Animations", self.WEAPON3RD_UKX)
-        if not os.path.isfile(ukx):
-            return {"error": "Animations\\%s is missing" % self.WEAPON3RD_UKX}
+        ukx = os.path.join(cm.KF_DIR or "", "Animations", fname)
         g = self._load_psk(kf_vfs.mesh(ukx, name))
         if g.get("error"):
             return g
@@ -676,7 +697,8 @@ class Api:
         if not os.path.isdir(folder):
             return []
         return sorted((f for f in os.listdir(folder)
-                       if f.lower().endswith(".uax") and f.lower() not in self.OFFICIAL_UAX), key=str.lower) \
+                       if f.lower().endswith(".uax") and f.lower() not in self.OFFICIAL_UAX
+                       and f.lower() != "kf_trader.uax"), key=str.lower) \
             + self._ukx_voices()
 
     _UKX_VOICE = {}                                 # (path, time, size) -> has sound groups
@@ -714,6 +736,7 @@ class Api:
     def voice_load_uax(self, fname):
         """Sounds and sound groups of Sounds\\<fname>, as voicelines + assignments."""
         uax = os.path.join(cm.KF_DIR, "Animations" if fname.lower().endswith(".ukx") else "Sounds", fname)
+        kf_vfs.clear_override(kf_voice.sound_ref(uax, ""))      # a compress that was never saved is dropped
         try:
             u = kf_voice.read_uax(uax)
         except Exception as e:  # noqa: BLE001
@@ -761,6 +784,19 @@ class Api:
                            "cat": u["sound_outer"].get(n, "")} for n in u["sounds"]],
                 "cats": sorted({o for o in u["outer"].values() if o}, key=str.lower) if not vsets else [],
                 "groups": groups, "objects": objects, "vsets": vsets, "official": self._is_official_voice(fname)}
+
+    def voice_name_ok(self, old, new):
+        """Can a voicepack called `old` be renamed to `new`? (checked now; the file itself changes when it is saved)"""
+        if not re.match(r"^[A-Za-z][A-Za-z0-9_]*\.uax$", new or ""):
+            return {"error": "Use letters, digits and _ only, starting with a letter."}
+        if self._is_official_voice(old):
+            return {"error": "Official voicepacks can not be edit and saved as it might make the game unstable."}
+        why = kf_compile.name_taken(cm.KF_DIR or "", new[:-4], ".uax")
+        if why:
+            return {"error": "Can not use this name: " + why}
+        if os.path.exists(os.path.join(cm.KF_DIR or "", "Sounds", new)):
+            return {"error": "%s already exists in your Sounds folder." % new}
+        return {"ok": True}
 
     def voice_rename(self, old, new):
         """Renames a voicepack file inside Sounds."""
@@ -833,6 +869,35 @@ class Api:
     def voice_lines_info(self, paths):
         return [self._line(p) for p in paths]
 
+    def voice_compress(self, paths, rate, mono, bit8):
+        """Lowers the sample rate / channels / bit depth of voicelines. Only the copy in memory changes (it plays that
+        way and is what gets written when the voicepack is saved); a rate above a file's own is never used."""
+        import kf_audio
+        done, skipped, same = [], [], 0
+        for p in paths or []:
+            try:
+                data, info = kf_audio.compress(kf_vfs.read_bytes(p), int(rate) if rate else None, bool(mono), bool(bit8))
+            except Exception as e:  # noqa: BLE001
+                data, info = None, str(e)
+            name = os.path.splitext(kf_vfs.display_name(p))[0]
+            if data is None:
+                if info == "same":
+                    same += 1                       # it already matches: nothing to change
+                else:
+                    skipped.append("%s: %s" % (name, info))
+                continue
+            ver = kf_vfs.set_override(p, data)
+            done.append(dict(self._line(p), ver=ver))
+        return {"lines": done, "skipped": skipped, "same": same}
+
+    def voice_set_versions(self, versions):
+        """Undo / redo of a compress: {path: version} -> the voicelines' new info."""
+        out = []
+        for p, v in (versions or {}).items():
+            if kf_vfs.set_version(p, int(v)):
+                out.append(self._line(p))
+        return out
+
     def voice_sound(self, path):
         try:
             return {"data": base64.b64encode(kf_vfs.read_bytes(path)).decode()}
@@ -864,6 +929,7 @@ class Api:
                                          objects=objects, names=names)
             for p in [p for p in list(kf_vfs._mem) if p.startswith(kf_vfs.SND)]:
                 kf_vfs.forget(p)                     # that .uax changed on disk
+            kf_vfs.clear_override(kf_voice.sound_ref(os.path.join(cm.KF_DIR or "", "Sounds", fname or "KF_%sVoice.uax" % name), ""))
         except cm.Cancelled:
             return {"cancelled": True, "log": lines}
         except Exception as e:  # noqa: BLE001
@@ -1035,7 +1101,7 @@ class Api:
                     mats = kf_ukxmesh.mesh_header_materials(ukx, mesh)
                 except Exception:  # noqa: BLE001
                     continue
-                mine = [c for c in records if c["mesh"].split(".", 1)[1].lower() == mesh.lower()] or [{}]
+                mine = [c for c in records if c["mesh"].split(".")[-1].lower() == mesh.lower()] or [{}]      # a mesh may sit in a group: Pack_A.Aya_A.Aya_Mesh
                 todo = []
                 for c in mine:
                     skins = [c.get("body"), c.get("face")]
@@ -1368,14 +1434,18 @@ class Api:
                 f = os.path.join(kf, folder, pkg + ext)
                 if os.path.isfile(f):
                     files.append(f)
-        if not files:
-            return {"error": "Nothing to delete: the character's packages are not in your Killing Floor folder."}
+        lines = []
         try:
-            kf_compile._recycle(files)
+            if files:
+                kf_compile._recycle(files)
+            # slots that still use the deleted mesh package go back to the game's own character
+            restored = kf_compile.restore_slots_of(kf, mesh_pkg, lines.append) if mesh_pkg and re.match(r"^[A-Za-z0-9_]+$", mesh_pkg) else []
         except Exception as e:  # noqa: BLE001
             return {"error": str(e)}
+        if not files and not restored:
+            return {"error": "Nothing to delete: the character's packages are not in your Killing Floor folder."}
         kf_vfs._mem.clear()
-        return {"ok": True, "deleted": [os.path.relpath(f, kf) for f in files]}
+        return {"ok": True, "deleted": [os.path.relpath(f, kf) for f in files], "lines": lines}
 
     def ukx_info(self, pkg):
         """Meshes inside Animations\\<pkg>.ukx and characters/mods that reference it."""
@@ -1506,6 +1576,15 @@ class Api:
             self._last_dir[kind] = os.path.dirname(paths[0])
         return paths
 
+    def tex_source(self, ref):
+        """The picture file this texture of a package was made from (remembered when it was saved), if it still exists."""
+        p = kf_paths.source_of(ref)
+        return {"path": p, "exists": bool(p and os.path.isfile(p))}
+
+    def tex_source_set(self, ref, path):
+        kf_paths.remember_source(ref.split(":", 1)[-1], path)
+        return True
+
     def pick_file(self, kind):
         types = {"psk": ("Skeletal mesh (*.psk;*.ukx)",), "dds": ("Textures (*.dds;*.png;*.jpg;*.jpeg;*.tga;*.tif;*.tiff;*.bmp;*.gif)", "DDS texture (*.dds)")}[kind]
         start = self._last_dir.get(kind) or HERE
@@ -1591,6 +1670,16 @@ class Api:
                 "positions": enc(pos), "uvs": enc(uv), "indices": enc(idx), "groups": groups,
                 "skinIndex": enc(sidx), "skinWeight": enc(swt),
                 "bones": [{"name": n, "parent": par, "q": list(q), "p": list(ps)} for n, par, q, ps in bones]}
+
+    def soldier_anim_list(self):
+        """The names of every animation of the game's soldier (KF_Soldier_Trip.ukx)."""
+        try:
+            if getattr(self, "_anims_dir", None) != cm.KF_DIR:
+                self._anims, self._anims_dir = kf_gamedata.SoldierAnims(cm.KF_DIR), cm.KF_DIR
+            skip = ("hitb", "hitf", "hitr", "hitl", "frag", "chturnl", "chreload", "chcharge", "driving", "blend", "chturnr", "chblend", "isfire", "isidle", "turnl", "turnr", "walkb", "walkf", "walkl", "walkr", "passenger", "chfastattack", "chhardattack", "fastattack", "hardattack", "dualiesattackleft", "dualiesattackright", "chdualiesattackleft", "chdualiesattackright")
+            return sorted((v[0] for v in self._anims.seqs.values() if not v[0].lower().replace("_", "").startswith(skip)), key=str.lower)
+        except Exception as e:  # noqa: BLE001
+            return {"error": str(e)}
 
     def anim(self, name):
         """One soldier animation, read from the game's Animations\\KF_Soldier_Trip.ukx."""
@@ -2039,6 +2128,16 @@ class Api:
             return {"error": str(e), "lines": lines}
         return {"ok": True, "lines": lines}
 
+    def compile_delete_collection(self, name):
+        lines = []
+        if not re.match(r"^[A-Za-z][A-Za-z0-9_]*$", name or ""):
+            return {"error": "Invalid collection name."}
+        try:
+            kf_compile.delete_collection(cm.KF_DIR, name, lines.append)
+        except Exception as e:  # noqa: BLE001
+            return {"error": str(e), "lines": lines}
+        return {"ok": True, "lines": lines}
+
     def compile_sp_check(self, entry):
         """True when assigning this character would use a Server Perks-only package (perks would be off)."""
         try:
@@ -2203,7 +2302,83 @@ class Api:
             return {"error": str(e)}
         return {"text": text} if text else {"error": "not found"}
 
-    def compile_collection(self, name, entries, removed=None):
+    def pick_export_dir(self):
+        """A folder to export into (None when cancelled)."""
+        start = self._last_dir.get("srcexp") or os.path.expanduser("~")
+        if self._window is not None:
+            import webview
+            mode = webview.FileDialog.FOLDER if hasattr(webview, "FileDialog") else webview.FOLDER_DIALOG
+            res = self._window.create_file_dialog(mode, directory=start)
+            dest = res[0] if res else None
+        else:
+            import tkinter
+            from tkinter import filedialog
+            root = tkinter.Tk(); root.withdraw(); root.attributes("-topmost", True)
+            dest = filedialog.askdirectory(initialdir=start) or None
+            root.destroy()
+        if dest:
+            self._last_dir["srcexp"] = dest
+        return dest
+
+    def compile_sources_export(self, pkg, files, dest):
+        """Writes <dest>\\<pkg>\\Classes\\*.uc ; files = [[source folder, file name], ...]."""
+        if not re.match(r"^[A-Za-z][A-Za-z0-9_]*$", pkg or "") or not dest:
+            return {"error": "bad package name"}
+        out = os.path.join(dest, pkg, "Classes")
+        try:
+            os.makedirs(out, exist_ok=True)
+            n = 0
+            for folder, fname in files:
+                r = self.compile_source_read(folder, fname)
+                if r.get("error"):
+                    return {"error": "%s: %s" % (fname, r["error"])}
+                with open(os.path.join(out, fname), "w", encoding="latin-1", newline="") as fh:
+                    fh.write(r["text"])
+                n += 1
+        except OSError as e:
+            return {"error": str(e)}
+        return {"ok": True, "path": os.path.join(dest, pkg), "count": n}
+
+    def _voice_entries(self):
+        """[(entry, mod_info)] of the mod characters that are really there, one per character."""
+        out, seen = [], set()
+        for e in self.compile_mods():
+            if e.get("missing_mesh") or e.get("has_ukx") is False:
+                continue
+            try:
+                info = kf_compile.mod_info(cm.KF_DIR, e)
+            except Exception:  # noqa: BLE001
+                continue
+            if info["name"].lower() in seen:
+                continue
+            seen.add(info["name"].lower())
+            out.append((e, info))
+        return out
+
+    def voice_users(self, uax):
+        """Who takes its sounds from this voicepack: {"collections": [...], "mods": [...]} (names)."""
+        colls, mods = set(), set()
+        for _e, info in self._voice_entries():
+            if (info.get("uax") or "").lower() != (uax or "").lower():
+                continue
+            (colls.add(info["package"]) if info.get("package") else mods.add(info["name"]))
+        return {"collections": sorted(colls, key=str.lower), "mods": sorted(mods, key=str.lower)}
+
+    def voice_recompile(self, kind, label, old, new):
+        """Compiles a collection / a character again so that it takes its sounds from `new` instead of `old`
+        (started like any compile: poll() until it is not running)."""
+        vmap = {old.lower(): new}
+        if kind == "coll":
+            return self.compile_collection(label, [e for e, i in self._voice_entries() if i.get("package") == label], None, vmap)
+        for e, info in self._voice_entries():
+            if info["name"] == label and not info.get("package"):
+                pkg, _, mesh = (e.get("mesh") or "").partition(".")
+                return self.compile_create({"name": label, "package": None, "ukx": pkg + ".ukx", "mesh": mesh, "uax": new,
+                                            "voice_group": info.get("voice_group") or None, "female": info.get("female"),
+                                            "bio": info.get("bio") or ""})
+        return {"error": "%s was not found." % label}
+
+    def compile_collection(self, name, entries, removed=None, voice_map=None):
         """Several listed mod characters into one package: <Name>.u (client) + <Name>SP.u (Server Perks)."""
         if not re.match(r"^[A-Za-z][A-Za-z0-9_]*$", name or "") or name.lower() in cm.STOCK_PACKAGES:
             return {"error": "The collection name must be letters, digits and _, starting with a letter."}
@@ -2224,6 +2399,8 @@ class Api:
             if ci.get("error"):
                 return {"error": "%s: %s" % (info["name"], ci["error"])}
             uax = info.get("uax")
+            if uax and voice_map and uax.lower() in voice_map:
+                uax = voice_map[uax.lower()]
             voice = self.compile_voice(uax, info.get("voice_group")) if uax else {"refs": {}}
             if voice.get("error"):
                 return {"error": "%s: %s" % (info["name"], voice["error"])}
@@ -2501,7 +2678,33 @@ def main():
                                    width=1600, height=920, min_size=(1280, 760), background_color="#0c0c0c")
     api._window = window
 
+    def center_window():
+        """Centre the window in the work area (the screen without the taskbar), so it never opens low or half off the screen."""
+        try:
+            import ctypes
+            from ctypes import wintypes
+            u = ctypes.windll.user32
+            hwnd = 0
+            for _ in range(40):                                              # the window may not exist yet
+                hwnd = u.FindWindowW(None, "KF1CharacterModTool")
+                if hwnd:
+                    break
+                time.sleep(0.1)
+            if not hwnd:
+                return
+            wa, r = wintypes.RECT(), wintypes.RECT()
+            u.SystemParametersInfoW(0x30, 0, ctypes.byref(wa), 0)          # SPI_GETWORKAREA
+            u.GetWindowRect(hwnd, ctypes.byref(r))
+            w, h = r.right - r.left, r.bottom - r.top
+            aw, ah = wa.right - wa.left, wa.bottom - wa.top
+            w, h = min(w, aw), min(h, ah)
+            x, y = wa.left + (aw - w) // 2, wa.top + (ah - h) // 2
+            u.SetWindowPos(hwnd, 0, x, y, w, h, 0x0004 | 0x0010)            # SWP_NOZORDER | SWP_NOACTIVATE
+        except Exception:  # noqa: BLE001
+            pass
+
     def setup(win):
+        center_window()
         # Files dragged from the disk: the page's own drop listener posts the File objects to WebView2 and then
         # asks Api.dropped_paths() for their full paths. pywebview's DOM drop event (document.events.drop) is not
         # used: it serializes the whole event, document tree included, to JSON (~90 MB) and takes seconds.

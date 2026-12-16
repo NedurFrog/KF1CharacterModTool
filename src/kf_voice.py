@@ -243,7 +243,13 @@ def build_voicepack(name, groups, read_bytes, display_name, log=print, fname=Non
     # a .uax being saved over may also be what the sounds are read from: read everything first (done above)
     obj = {g: (objects.get(g) or [g, ""])[0] for g in members}
     outers = {obj[g]: (objects.get(g) or [g, ""])[1] for g in members}
-    data = cm.build_uax(sounds, [(obj[g], members[g]) for g in members], outers)
+    # the sounds sit in the same package as the sound group that uses them (the game's own packs are laid out so)
+    sound_outers = {}
+    for g in members:
+        for s in members[g]:
+            if outers.get(obj[g]):
+                sound_outers.setdefault(s, outers[obj[g]])
+    data = cm.build_uax(sounds, [(obj[g], members[g]) for g in members], outers, sound_outers)
     out = os.path.join(cm.KF_DIR, "Sounds", fname or "KF_%sVoice.uax" % name)
     import kf_guid
     cm.check_cancel()
@@ -259,6 +265,8 @@ def build_voicepack(name, groups, read_bytes, display_name, log=print, fname=Non
         if kf_guid.read_guid(out) != old_guid:
             raise RuntimeError("the GUID of %s did not survive saving" % os.path.basename(out))
         log("  GUID kept (%s)" % old_guid.hex().upper())
+    if os.path.exists(out + ".bak"):                   # the new file is written and checked: the safety copy is not needed any more
+        os.remove(out + ".bak")
     empty = [g for g in members if not members[g]]
     log("  wrote %s (%d sounds, %d groups, %d bytes)" % (out, len(sounds), len(members), len(data)))
     for f, why in skipped:

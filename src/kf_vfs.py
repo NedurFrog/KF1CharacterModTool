@@ -28,6 +28,8 @@ TEMP = os.path.join(kf_paths.APP_DIR, "temp")
 _mem = {}                        # small in-memory store for this session
 _memtex = {}                     # pictures made inside the tool (a cropped portrait): .dds bytes, kept while the app runs
 _MEM_MAX = 48
+_ovr = {}                        # path -> sound bytes that stand in for the file until the voicepack is saved (Compress)
+_hist, _cur = {}, {}             # path -> [None (the file itself), compress 1, compress 2 ...] and which of them is in use (for undo)
 
 
 def kf_dir():
@@ -91,7 +93,40 @@ def _remember(key, data):
     return data
 
 
+def set_override(path, data):
+    """Compress: `data` replaces the sound from now on; returns its version number (0 is the file itself)."""
+    h = _hist.setdefault(path, [None])
+    del h[_cur.get(path, 0) + 1:]
+    h.append(data)
+    _cur[path] = len(h) - 1
+    _ovr[path] = data
+    return _cur[path]
+
+
+def set_version(path, v):
+    """Undo / redo of a compress: back to version v."""
+    h = _hist.get(path)
+    if not h or not 0 <= v < len(h):
+        return False
+    _cur[path] = v
+    if h[v] is None:
+        _ovr.pop(path, None)
+    else:
+        _ovr[path] = h[v]
+    return True
+
+
+def clear_override(prefix=None):
+    """Drops the stand-in sounds (all of them, or those whose path starts with `prefix`)."""
+    for p in [p for p in set(_ovr) | set(_hist) if prefix is None or p.startswith(prefix)]:
+        _ovr.pop(p, None)
+        _hist.pop(p, None)
+        _cur.pop(p, None)
+
+
 def read_bytes(path):
+    if path in _ovr:
+        return _ovr[path]
     if not is_virtual(path):
         import kf_tex
         if kf_tex.is_image(path):                   # a picture: handed on as the .dds it becomes when saved

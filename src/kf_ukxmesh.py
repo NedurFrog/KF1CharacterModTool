@@ -85,12 +85,32 @@ def _find_chain(seg, base, start):
             pos = np.arange(cnt, dtype=np.int64) * 4 + k
             cands += pos[(v > pos + 16) & (v <= n) & (pos >= start)].tolist()
     except ImportError:
+        # the same positions as above without numpy: a value in (base + 16, base + n] is positive and
+        # below 2**31, so its two high bytes (seg[p + 2:p + 4]) are one of a few byte pairs - only the
+        # places those occur are unpacked, instead of every position of the object
         lo = base + 16
         hi = base + n
-        for k in range(4):
-            cnt = (n - k - 8) // 4
-            vals = struct.unpack_from("<%di" % cnt, seg, k)
-            cands += [i * 4 + k for i, v in enumerate(vals) if lo < v <= hi and v - base > i * 4 + k + 16]
+        if hi >= 1 << 31:
+            for k in range(4):
+                cnt = (n - k - 8) // 4
+                vals = struct.unpack_from("<%di" % cnt, seg, k)
+                cands += [i * 4 + k for i, v in enumerate(vals) if lo < v <= hi and v - base > i * 4 + k + 16]
+        else:
+            unpack = struct.unpack_from
+            for h in range((lo + 1) >> 16, (hi >> 16) + 1):
+                pat = struct.pack("<H", h)
+                j = seg.find(pat, 2)
+                while j >= 0:
+                    p = j - 2
+                    k = p & 3
+                    if (p >> 2) >= (n - k - 8) // 4:          # past the last position looked at above
+                        if p >= n - 8:
+                            break
+                    else:
+                        v = unpack("<i", seg, p)[0]
+                        if lo < v <= hi and v - base > p + 16:
+                            cands.append(p)
+                    j = seg.find(pat, j + 1)
         cands = [p for p in cands if p >= start]
     for p in sorted(cands):
         if _chain_at(seg, base, p):

@@ -55,7 +55,11 @@
   #effects .lbl2 { color: #a1a0a1; display: inline-block; min-width: 104px; }
   .hidden { display: none !important; }
   .pbody { flex: 1; min-height: 0; position: relative; }
-  #p3d { grid-column: 1; grid-row: 1; }
+  #p3d { grid-column: 1; grid-row: 1 / 3; }
+  #scaleBar { position: absolute; left: 16px; right: 16px; bottom: 6px; height: 32px; z-index: 2; }
+  #p3d #viewport { bottom: 78px; }
+  #animSel { position: absolute; left: 16px; right: 16px; bottom: 42px; height: 30px; z-index: 2; }
+  body.noset #scaleBar, body.noset #animSel { display: none; }
   #viewport { position: absolute; inset: 0; }
   #viewport canvas { display: block; }
   #tris { margin-left: 4px; color: #fff; font-size: 15px; text-shadow: 0 1px 2px #000; }
@@ -79,12 +83,16 @@
   .perk { flex: none; display: grid; grid-template-columns: 86px minmax(0, 1fr); height: 86px; margin-bottom: 6px; min-width: 0; }
   .perk .icon { background: linear-gradient(#2a2a2a, #111); border: 2px solid #3a0d0d; display: flex; align-items: center; justify-content: center;
                 font-size: 38px; color: var(--red); text-shadow: 0 0 6px #600; overflow: hidden; }
-  #slotList .perk.k-tex .icon { border-color: #2f7dd8; }
-  #slotList .perk.k-sh .icon { border-color: #d63a3a; }
-  #slotList .perk.k-cb .icon { border-color: #3aa84a; }
+  #slotList .perk.k-tex .icon { border-color: #ffffff; }
+  #slotList .perk.k-sh .icon { border-color: #ff4d4d; }
+  #slotList .perk.k-cb .icon { border-color: #4dff66; }
   .perk .icon img { width: 100%; height: 100%; object-fit: cover; display: block; }
   .perk .icon:hover { border-color: #ff6b6b; filter: brightness(1.25); }
-  .perk .body { background: linear-gradient(var(--row-hi), var(--row)); border: 2px solid #5f5545; margin: 6px 0; padding: 0 18px; min-width: 0; }
+  .perk .body { background: linear-gradient(var(--row-hi), var(--row)); border: 2px solid #5f5545; margin: 6px 0; padding: 0 18px 0 8px; min-width: 0; }
+  .perk .body { position: relative; }
+  .perk .kind { position: absolute; left: 8px; top: 3px; font-size: 13px; line-height: 14px; letter-spacing: 1px; color: #fff; pointer-events: none; }
+  .perk.k-tex .kind { color: #ffffff; } .perk.k-sh .kind { color: #ff4d4d; } .perk.k-cb .kind { color: #4dff66; }
+  .perk.sel.k-sh .kind { text-shadow: -1px 0 #000, 1px 0 #000, 0 -1px #000, 0 1px #000, -1px -1px #000, 1px 1px #000, -1px 1px #000, 1px -1px #000; }   /* red text on the red selected row: a black edge, only while selected */
   .perk .t { display: flex; justify-content: space-between; align-items: center; font-size: 21px; color: #111; line-height: 26px; height: 100%; }
   .perk .t .lv.toggle:hover { color: #fff; text-decoration: underline; }
   .perk .t .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -178,6 +186,7 @@
   #kdrop div:hover { background: #2c2c2c; }
   #kdrop div.cur { color: #e8342c; }
   #kdrop div.dis { color: #777; } #kdrop div.dis:hover { background: none; }
+  #kdrop div.dis.warn { color: #f0c43c; }   /* waiting characters of a pack: yellow, but they cannot be opened */
   #pmenu { position: fixed; z-index: 130; background: #111; border: 1px solid #bdbdbd; min-width: 220px; }
   #pmenu div { padding: 5px 12px; font-size: 15px; color: #eee; white-space: nowrap; }
   #pmenu div:hover { background: #5a1f1f; }
@@ -203,9 +212,12 @@
   #kdDupRow label { font-size: 13px; }
   #fpBig canvas { position: absolute; outline: 1px solid #555; }
   #compileView { grid-column: 1 / 4; grid-row: 1 / 3; display: grid; grid-template-rows: 1fr 1fr; gap: 8px; min-height: 0; }
-  #cVanP #cPick { right: 34%; }
-  #cInfoP { position: absolute; top: 0; bottom: 0; right: 0; width: 34%; border-left: 1px solid #2a2a2a; }
-  #cModP .cgrid { bottom: 0; grid-template-columns: repeat(auto-fill, minmax(78px, 1fr)); }
+  #cVanP #cPick { right: auto; width: var(--cgw, 66%); }
+  #cInfoP { position: absolute; top: 0; bottom: 0; right: 0; left: var(--cgw, 66%); border-left: 1px solid #2a2a2a; }
+  #cModP .cgrid { right: auto; width: var(--cgw, 66%); }
+  #cExpP { position: absolute; top: 0; bottom: 0; right: 0; left: var(--cgw, 66%); border-left: 1px solid #2a2a2a; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; }
+  #cExpP .kbtn { width: 80%; max-width: 320px; font-size: 16px; padding: 2px 0; white-space: nowrap; }
+  #cExpP .kbtn:disabled { opacity: .4; }
   #cModBtns { display: none; }
   #cModBtns .kbtn { width: 180px; font-size: 16px; padding: 1px 0; white-space: nowrap; }
   .cgrid .utile.add .ph { background: #050505; }
@@ -287,6 +299,7 @@
   .cport { position: relative; aspect-ratio: 1 / 1.265; justify-self: center; align-self: center; background: #050505; outline: 1px solid #444; overflow: hidden; }
   .cport img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill; }
   .cport .cpl { position: absolute; left: 0; right: 0; bottom: 0; text-align: center; font-size: 12px; color: #bbb; background: rgba(0,0,0,.6); z-index: 1; }
+  #cPortArrow { color: #fff; }
   .carrow { color: #f0c43c; font-size: 22px; text-align: center; }
   #cBtnRow { display: flex; gap: 14px; justify-content: center; margin-top: auto; }
   #cAssign { display: block; margin: 0; font-size: 16px; padding: 2px 0; width: 50%; }
@@ -301,7 +314,7 @@
   .cgrid { position: absolute; inset: 0; overflow-y: auto; padding: 8px 10px; display: grid;
            grid-template-columns: repeat(auto-fill, minmax(86px, 1fr)); gap: 7px; align-content: start; }
   .cgrid .utile { position: relative; background: #050505; outline: 2px solid transparent; cursor: var(--cur-hand); }
-  .cgrid .utile .ph { width: 100%; padding-bottom: 126.5%; position: relative; }
+  .cgrid .utile .ph { width: 100%; padding-bottom: 122%; position: relative; }
   .cgrid .utile .ph img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill; filter: brightness(.49); }
   .cgrid .utile:hover .ph img { filter: brightness(.75); }
   .cgrid .utile.sel { outline-color: #fff; } .cgrid .utile.sel .ph img { filter: none; }
@@ -311,6 +324,10 @@
   #compileView .spOnly.hidden2 { display: none; }
   #tip { position: fixed; z-index: 100; background: #000; color: #fff; border: 1px solid #bdbdbd; padding: 2px 6px; font: 18px "KFVera", sans-serif;
          pointer-events: none; white-space: pre; }
+  #infoTip { display: grid; grid-template-columns: max-content max-content minmax(0, 1fr); column-gap: 8px; max-width: calc(100vw - 16px); white-space: normal; }
+  #infoTip .c { color: #bbb; } #infoTip .v { overflow-wrap: anywhere; } #infoTip .w { grid-column: 1 / -1; }
+  #infoTip .bad { color: #ff4d4d; }
+  #slotList .perk[data-slot="portrait"] .icon img { object-fit: cover; object-position: 50% 20%; }      /* the small portrait preview: the 10%-60% band of the 1:2 picture, undistorted: hair top to below the chin of ArknightsW */
   #infoTip { position: fixed; z-index: 100; background: #000; color: #fff; border: 1px solid #bdbdbd; padding: 2px 8px; font: 18px "KFVera", sans-serif;
          pointer-events: none; white-space: pre-wrap; word-break: break-all; max-width: 640px; }
   #detailPop { position: fixed; inset: 0; z-index: 9; pointer-events: none; }
@@ -342,9 +359,9 @@
   .ttile, .tfold { width: 92px; cursor: var(--cur-hand); }
   .timg { width: 92px; height: 92px; background: #000; border: 2px solid #2b2b2b; display: flex; align-items: center; justify-content: center; }
   .timg img { width: 100%; height: 100%; object-fit: contain; }
-  .ttile.k-tex .timg { border-color: #2f7dd8; }
-  .ttile.k-sh .timg { border-color: #d63a3a; }
-  .ttile.k-cb .timg { border-color: #3aa84a; }
+  .ttile.k-tex .timg { border-color: #ffffff; }
+  .ttile.k-sh .timg { border-color: #ff4d4d; }
+  .ttile.k-cb .timg { border-color: #4dff66; }
   .ttile:hover .timg { filter: brightness(1.2); }
   .ttile.sel .timg { box-shadow: 0 0 0 2px #fff; }
   .ttile.sel .tnm { background: #1c4f86; color: #fff; }
@@ -393,6 +410,10 @@
   #log { position: absolute; inset: 0; overflow: auto; padding: 10px 14px; font: 13px/18px Consolas, monospace; white-space: pre-wrap; user-select: text; }
   #log .err { color: var(--red); } #log .warn { color: #f0b23c; } #log .done { color: #9ad69a; }
   .cpk { display: inline-grid; grid-template-columns: auto auto auto; column-gap: 10px; row-gap: 4px; text-align: left; margin-bottom: 10px; }
+  body.vofficial #vBottom { grid-template-columns: auto minmax(0, 1fr); }
+  body.vofficial #vImport, body.vofficial #vAuto, body.vofficial #vArrBtns, body.vofficial #vAppend { display: none !important; }
+  body.vofficial #vArray .ax { visibility: hidden; pointer-events: none; }
+  #officialNote { font-size: 17px; color: #ff4d4d; margin-left: auto; text-align: right; padding-right: 8px; }
   #footer .kbtn { height: 32px; font-size: 17px; padding-top: 0; padding-bottom: 0; min-width: 260px; }
   #footer { display: flex; align-items: center; gap: 12px; padding: 0 8px; background: linear-gradient(#262626, #141414); border-top: 1px solid #000; }
   #kfPath { margin-left: auto; font-size: 15px; color: #ccc; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: rtl; min-width: 0; }
@@ -411,6 +432,9 @@
   .shade { position: fixed; inset: 0; background: rgba(0,0,0,.62); display: none; z-index: 95; }
   #kfDialog .band { position: absolute; left: 0; right: 0; top: 50%; transform: translateY(-50%); background: rgba(22,22,22,.94);
                     border-top: 1px solid #8a8a8a; border-bottom: 1px solid #8a8a8a; padding: 30px 12% 34px; text-align: center; }
+  #busyBox { z-index: 120; }
+  #busyBox .band { position: absolute; left: 0; right: 0; top: 50%; transform: translateY(-50%); background: rgba(22,22,22,.94);
+                   border-top: 1px solid #8a8a8a; border-bottom: 1px solid #8a8a8a; padding: 40px 12%; text-align: center; font-size: 32px; color: #fff; }
   #kdTitle { font-size: 32px; color: #fff; }
   #kdBody { font-size: 22px; color: #eee; margin-top: 14px; line-height: 32px; }
   #kdBody .e { color: var(--red); } #kdBody .w { color: #f0b23c; } #kdBody .small { font-size: 16px; color: #aaa; line-height: 22px; }
@@ -487,9 +511,10 @@
   body.kfart input[type=checkbox]:checked { background: var(--t-checkbox_highlight) center / 125% 125% no-repeat, #161616; }
   body.kfart ::-webkit-scrollbar { width: 16px; }
   body.kfart ::-webkit-scrollbar-track { background: #121212; }
-  body.kfart ::-webkit-scrollbar-thumb { background: var(--t-scrollbar) center / 100% 100% no-repeat; border: none; }
+  /* nine-slice: the corners keep their shape at any thumb length, only the middle stretches */
+  body.kfart ::-webkit-scrollbar-thumb { background: none; border: 5px solid transparent; border-image: var(--t-scrollbar) 10 fill / 5px stretch; }
   body.kfart #cmGrid::-webkit-scrollbar { width: 32px; }
-  body.kfart #cmGrid::-webkit-scrollbar-thumb { background: var(--t-scrollbar) center / 100% 100% no-repeat; border: none; }
+  body.kfart #cmGrid::-webkit-scrollbar-thumb { background: none; border: 8px solid transparent; border-image: var(--t-scrollbar) 10 fill / 8px stretch; }
   /* Detail panel texture dropdowns */
   .psel { display: flex; align-items: center; gap: 8px; min-width: 0; }
   .psel .pth { width: 28px; height: 26px; flex: none; background: #000; display: flex; align-items: center; justify-content: center; color: #555; font-size: 13px; }
@@ -500,6 +525,8 @@
   #vGhost.img { background: none; border: 0; padding: 0; opacity: .55; }
   #vGhost.img img { width: 72px; height: 72px; object-fit: cover; display: block; }
   #effects .psel.drop { outline: 2px solid #e8342c; outline-offset: -2px; }
+  #vLinesP.drop { outline: 2px solid #e8342c; outline-offset: -2px; }
+  #p3d.drop { outline: 2px solid #e8342c; outline-offset: -2px; }
   #slotList .perk.drop { outline: 2px solid #e8342c; outline-offset: -2px; }
   #pkGhost { position: fixed; z-index: 125; pointer-events: none; background: #1c1c1c; border: 1px solid #e8342c; color: #fff; padding: 2px 8px; font-size: 14px; }
   .scalerow > span.chg { color: #ffd54a; }
@@ -529,6 +556,9 @@
       <div class="pbody">
         <div id="viewport"></div>
         <div id="info" class="hidden"><div id="charSels"><select class="kcombo" id="charSel"></select><select class="kcombo hidden" id="charSub"></select></div><input id="charname" type="hidden"><div id="tris"></div></div>
+        <div class="fpsel" id="animSel"><select class="kcombo" id="aWep"></select><select class="kcombo" id="aAn"></select></div>
+        <div class="scalerow" id="scaleBar"><span>Scale</span><input id="scaleRange" class="kslider" type="range" min="0.7" max="1.3" step="0.01" value="1">
+          <input id="scale" type="number" step="0.01" value="1"></div>
         <div id="emptyMsg"><span class="clickable" id="emptyText">Import .psk here</span></div>
         <div id="portrait"><div id="portraitNone" class="clickable">None</div><button class="kbtn small" id="pCrop">Crop</button></div>
         <div id="sleevesView"><div id="fpBox"></div><div class="fpsel" id="fpSel"><select class="kcombo" id="fpWep"></select><select class="kcombo" id="fpAn"></select></div><div class="scalerow" id="fpBrow"><span>Brightness</span><input id="fpBright" class="kslider" type="range" min="0" max="100" step="1" value="20"><input id="fpBrightNum" type="number" min="0" max="100" step="1" value="20"></div></div>
@@ -538,10 +568,6 @@
       <div class="phead">Material Slots</div>
       <div class="pbody"><div id="slotList"></div></div>
     </div>
-    <div class="panel" id="pset"><div class="phead">Settings</div><div class="pbody"><div id="setBody">
-      <div class="scalerow"><span>Scale</span><input id="scaleRange" class="kslider" type="range" min="0.7" max="1.3" step="0.01" value="1">
-        <input id="scale" type="number" step="0.01" value="1"></div>
-    </div></div></div>
     <div id="pright" class="rightcol">
       <div class="panel"><div class="phead">Detail</div><div class="pbody"><div id="effects"></div></div></div>
       <div class="panel"><div class="phead">Texture Viewer</div><div class="pbody"><div id="texViewer"></div></div></div>
@@ -560,18 +586,19 @@
     </div>
     <div id="compileView" class="hidden">
       <div class="panel" id="cModP"><div class="phead">Mod</div><div class="pbody"><div id="cMods" class="cgrid"></div>
+        <div id="cExpP"><button class="kbtn" id="cExpSP">Export for Server Perk</button><button class="kbtn" id="cExpCL">Export for Client-Sided</button></div>
         <div id="cModBtns"><button class="kbtn small hidden" id="cDelete">Delete</button><button class="kbtn small hidden" id="cEdit">Edit</button></div></div></div>
       <div class="panel" id="cVanP"><div class="phead">Character List</div><div class="pbody">
         <div id="cPick" class="cgrid"></div>
         <div id="cInfoP"><div id="cInfo">
-          <div id="cPorts"><div class="cport" id="cPortV"></div><div class="carrow">&#9664;</div><div class="cport" id="cPortM"></div></div>
+          <div id="cPorts"><div class="cport" id="cPortV"></div><div class="carrow" id="cPortArrow">&#9664;</div><div class="cport" id="cPortM"></div></div>
         </div></div>
       </div></div>
     </div>
     <div class="panel hidden" id="logView"><div class="phead">Log</div>
       <div class="pbody"><div id="log"></div></div></div>
   </div>
-  <div id="footer"><span id="charDirty" class="hidden"></span><button class="kbtn hidden" id="btnVoiceDel">DELETE VOICEPACK</button><button class="kbtn hidden" id="btnVoicepack" data-tip="Write the voicepack into your Killing Floor Sounds folder">SAVE VOICEPACK</button><span id="kfPath" class="hidden"></span><button class="kbtn hidden" id="btnKfDir">Locate game folder</button><button class="kbtn hidden" id="btnDelOne">DELETE CHARACTER</button><button class="kbtn" id="btnDelChar" disabled>DELETE CHARACTER</button><button class="kbtn" id="btnCreate" disabled data-tip="Write the character into your Killing Floor folder">SAVE CHARACTER</button></div>
+  <div id="footer"><span id="charDirty" class="hidden"></span><button class="kbtn hidden" id="btnVoiceDel">DELETE VOICEPACK</button><span id="officialNote" class="hidden">Official voicepack can't be saved</span><button class="kbtn hidden" id="btnVoicepack" data-tip="Write the voicepack into your Killing Floor Sounds folder">SAVE VOICEPACK</button><span id="kfPath" class="hidden"></span><button class="kbtn hidden" id="btnKfDir">Locate game folder</button><button class="kbtn hidden" id="btnDelOne">DELETE CHARACTER</button><button class="kbtn" id="btnDelChar" disabled>DELETE CHARACTER</button><button class="kbtn" id="btnCreate" disabled data-tip="Write the character into your Killing Floor folder">SAVE CHARACTER</button></div>
 </div>
 
 <div id="tip" class="hidden"></div>
@@ -592,6 +619,8 @@
 <div class="shade" id="kfDialog"><div class="band">
   <div id="kdTitle"></div><div id="kdBody"></div><div id="kdBtns"></div>
 </div></div>
+
+<div class="shade" id="busyBox"><div class="band">Exporting...</div></div>
 
 <div class="shade" id="charMenu"><div class="win">
   <div class="wtitle">Select Character<div id="cmClose" class="clickable">&#10005;</div></div>

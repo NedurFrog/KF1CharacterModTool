@@ -16,6 +16,7 @@ import subprocess
 
 import kf_charmod as cm
 import kf_guid
+import kf_paths
 from kf_utx import build_utx, read_dds, DDSError
 from ukx_from_u import convert as convert_u_to_ukx
 
@@ -238,6 +239,7 @@ def build_textures(job, log, write=True):
             by_path[key] = obj
             by_hash[h] = obj
             textures.append((obj, data, flags or {}))
+            kf_paths.remember_source("%s_T.%s" % (name, obj), path)
         return by_path[key]
 
     for s in job["slots"]:
@@ -272,6 +274,7 @@ def build_textures(job, log, write=True):
     for key, suffix in (("portrait", "_Portrait"), ("sleeves", "_FirstPersonSleeves_D")):
         if job.get(key):
             textures.append((name + suffix, kf_vfs.read_bytes(job[key])))
+            kf_paths.remember_source("%s_T.%s" % (name, name + suffix), job[key])
         elif not job.get(key + "_ref"):                 # no KF default known: bundled placeholder
             textures.append((name + suffix, open(PLACEHOLDER[key], "rb").read()))
     if not write:                                  # nothing in the textures changed: keep the file, only the names are needed
@@ -289,6 +292,12 @@ def build_textures(job, log, write=True):
         raise BuildError("the GUID of %s did not survive saving" % os.path.basename(out))
     log("  wrote %s (%d textures, %d materials, %d bytes)" % (out, len(textures), len(materials), len(data)))
     return refs
+
+
+def settexture_ref(ref):
+    """What goes after TEXTURE= in #exec MESHMAP SETTEXTURE. UCC reads it into a 64-character buffer, so a long
+    Package.Group.Name is cut short and not found; then the bare name does it (names are unique in the pack)."""
+    return ref if len(ref) <= 60 else ref.rsplit(".", 1)[-1]
 
 
 def ucc_build(lines, log, extra=None):
@@ -325,9 +334,9 @@ def ucc_build(lines, log, extra=None):
     for l in new:
         if l.lower().startswith("editpackages="):
             p = l.split("=", 1)[1].strip()
-            if (p.lower() != BUILD_PKG.lower() and p.lower() not in cm.STOCK_PACKAGES
-                    and not os.path.exists(os.path.join(system, p + ".u"))
-                    and not os.path.isdir(os.path.join(kf, p, "Classes"))):
+            # only Core, Engine and Editor stay besides the build package: UCC then skips reading ~310 MB of stock content
+            # (a save takes about a quarter of the time). The mesh data is the same; only the name table order differs.
+            if p.lower() != BUILD_PKG.lower() and p.lower() not in ("core", "engine", "editor"):
                 continue
         kept.append(l)
     shutil.copy2(ini, ini + ".charbuild_bak")
@@ -373,7 +382,7 @@ def build_mesh(job, refs, log):
              "#exec MESHMAP SCALE MESHMAP=%s X=%.4f Y=%.4f Z=%.4f" % (name, scale, scale, scale),
              "#exec MESH DEFAULTANIM MESH=%s ANIM=%s" % (name, DEFAULT_ANIM)]
     for i, (_, obj) in enumerate(refs):
-        lines.append("#exec MESHMAP SETTEXTURE MESHMAP=%s NUM=%d TEXTURE=%s" % (name, i, obj))
+        lines.append("#exec MESHMAP SETTEXTURE MESHMAP=%s NUM=%d TEXTURE=%s" % (name, i, settexture_ref(obj)))
     built = ucc_build(lines, log)
     out = os.path.join(kf, "Animations", name + "_A.ukx")
     _backup(out, log)

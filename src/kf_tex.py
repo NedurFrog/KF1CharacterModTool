@@ -11,6 +11,9 @@ def is_image(path):
     return isinstance(path, str) and path.lower().endswith(IMAGE_EXTS)
 
 
+ALPHA_OPAQUE = 200                  # the lowest alpha an image may have and still become DXT1 (below it: DXT5)
+
+
 def _pow2(n):
     """Nearest power of two (a texture's sides have to be)."""
     lo = 1 << (max(1, n).bit_length() - 1)
@@ -59,6 +62,8 @@ def image_to_dds(data, label="image"):
     except Exception as e:  # noqa: BLE001
         raise RuntimeError("%s could not be read as a picture (%s)" % (label, e))
     has_alpha = im.mode in ("RGBA", "LA", "PA", "La", "RGBa") or (im.mode == "P" and "transparency" in im.info)
+    if has_alpha and im.convert("RGBA").getchannel("A").getextrema()[0] >= ALPHA_OPAQUE:
+        has_alpha = False                      # alpha that never drops below the threshold counts as opaque: DXT1 is enough
     im = im.convert("RGBA" if has_alpha else "RGB")
     w, h = im.size
     tw, th = _pow2(w), _pow2(h)
