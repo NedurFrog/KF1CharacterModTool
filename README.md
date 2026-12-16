@@ -1,4 +1,5 @@
 <img width="1280" height="720" alt="KF1CMTThumbnail" src="https://github.com/user-attachments/assets/c3d1a5f7-bca0-4ae2-8da6-52e6949b46eb" />
+[Video of feature demonstration](https://www.youtube.com/watch?v=8uAix5lq8XM&list=PLeIJ5b8iD2ao&index=1)
 
 # KF1CMT - Killing Floor 1 Character Mod Tool
 
@@ -26,6 +27,7 @@ Killing Floor 1 game and Killing Floor 1 SDK (SDK is optional but functions will
 
 **Voice**
 - Auto Assign : Reads the file name of your imported sounds and automatically assign them to soundgroups.
+- Batch compress sounds into mono, 8bit, or lower hz to save file size.
 - Soundgroup without any sound assigned or imported sound that didn't get used anywhere will be marked red.
 - If your .uax contains multiple groups, you can select multiple sounds and immediately move them to other groups by right click and select Move to.
 
