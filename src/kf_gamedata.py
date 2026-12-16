@@ -448,8 +448,8 @@ def texture_status(kf_dir, ref):
 def mesh_scale(kf_dir, mesh_ref):
     """The SkeletalMesh Scale (X) stored in Animations\\<pkg>.ukx, or None."""
     pkg, name = mesh_ref.split(".", 1)
-    ukx = os.path.join(kf_dir, "Animations", pkg + ".ukx")
-    if not os.path.isfile(ukx):
+    ukx = mesh_file(kf_dir, pkg)
+    if not ukx:
         return None
     try:
         from kf_ukxmesh import read_mesh
@@ -459,8 +459,31 @@ def mesh_scale(kf_dir, mesh_ref):
     return sx if 0.01 < sx < 100 else None
 
 
+def mesh_file(kf_dir, pkg):
+    """The package file a mesh package is in: Animations\\<pkg>.ukx, or System\\<pkg>.u for a one-file mod that keeps
+    its mesh (and textures) inside its script package. None if neither exists."""
+    for folder, ext in (("Animations", ".ukx"), ("System", ".u")):
+        p = os.path.join(kf_dir, folder, pkg + ext)
+        if os.path.isfile(p):
+            return p
+    return None
+
+
+def mesh_in_u(kf_dir, mesh_ref):
+    """True when the mesh is not in a .ukx but inside System\\<pkg>.u."""
+    pkg, _, name = mesh_ref.partition(".")
+    if os.path.isfile(os.path.join(kf_dir, "Animations", pkg + ".ukx")):
+        return False
+    u = os.path.join(kf_dir, "System", pkg + ".u")
+    try:
+        from kf_ukxmesh import export_paths
+        return os.path.isfile(u) and export_paths(u).get(name.split(".")[-1].lower()) == "SkeletalMesh"
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def ukx_exists(kf_dir, mesh_ref):
-    return os.path.isfile(os.path.join(kf_dir, "Animations", mesh_ref.split(".")[0] + ".ukx"))
+    return os.path.isfile(os.path.join(kf_dir, "Animations", mesh_ref.split(".")[0] + ".ukx")) or mesh_in_u(kf_dir, mesh_ref)
 
 
 def lewis_skins(kf_dir):

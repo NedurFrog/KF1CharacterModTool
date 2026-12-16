@@ -11,6 +11,7 @@ The classes are generated from what the packages really contain: the mesh and it
 names and sub-packages included). EditPackages in KillingFloor.ini is added only for the compile and
 the ini is put back byte for byte afterwards.
 """
+import json
 import os
 import re
 import shutil
@@ -195,6 +196,26 @@ def _player_fields(line):
             for m in re.finditer(r'(\w+)=("([^"]*)"|[^,]*)', body)}
 
 
+_OFFICIAL_UPL = None
+
+
+def official_upl_line(upl):
+    """The game's own Player= line of a stock character (assets/official_upl.json, taken from the verified game files),
+    or None. A modder may overwrite a stock .upl without leaving the original line in it: this is what it goes back to."""
+    global _OFFICIAL_UPL
+    if _OFFICIAL_UPL is None:
+        try:
+            with open(os.path.join(kf_paths.ASSETS, "official_upl.json"), encoding="utf-8") as fh:
+                _OFFICIAL_UPL = {k.lower(): v for k, v in json.load(fh).items()}
+        except Exception:  # noqa: BLE001
+            _OFFICIAL_UPL = {}
+    return _OFFICIAL_UPL.get(upl.lower())
+
+
+def _same_line(a, b):
+    return re.sub(r"\s+", "", a or "").lower() == re.sub(r"\s+", "", b or "").lower()
+
+
 def list_upls(kf_dir, own_package=None):
     """Every System\\*.upl with what it shows now and whether a mod already took it over."""
     import kf_gamedata
@@ -209,6 +230,9 @@ def list_upls(kf_dir, own_package=None):
         original = next((l.strip()[1:] for l in lines if l.strip().lower().startswith("/player=(")), None)
         if not active:
             continue
+        if not original:         # overwritten by a mod without the original line kept: the game's own one is known
+            stock = official_upl_line(f)
+            original = stock if stock and not _same_line(stock, active) else None
         d = _player_fields(active)
         sp_pkg = (d.get("species") or "").split(".")[0].lower()
         taken = sp_pkg in custom and sp_pkg != (own_package or "").lower()
@@ -320,6 +344,9 @@ def _parsed(u):
     return _PKG_MEM[k]
 
 
+_ROWS_MEM = {}      # (package file version, class) -> its defaultproperties rows; in memory only
+
+
 def _class_defaults(kf_dir, pkg, cls, want, depth=0):
     """{prop: value} for the props in `want` set in a class's defaultproperties, parents included
     (also across packages). Object refs come back as their full path, strings as text."""
@@ -350,9 +377,14 @@ def _class_defaults(kf_dir, pkg, cls, want, depth=0):
         rows = []
         if size <= 16384:                  # the real defaultproperties block, not the first byte run that looks like a tag
             try:
-                rows = _default_props(b, names, imps, exps, d, pkg)
+                rkey = (_stamp(u), target)         # the same class is asked for again and again (each character, each set of props)
+                rows = _ROWS_MEM.get(rkey)
+                if rows is None:
+                    if len(_ROWS_MEM) > 4000:
+                        _ROWS_MEM.clear()
+                    rows = _ROWS_MEM[rkey] = tuple(_default_props(b, names, imps, exps, d, pkg))
             except Exception:  # noqa: BLE001
-                rows = []
+                rows = ()
         for row in rows:
             m = re.match(r"\s*(\w+)(?:\((\d+)\))?=(.*)$", row)
             if not m or m.group(1) not in want or m.group(1) in out:
@@ -436,6 +468,40 @@ def voice_group(kf_dir, voice_class):
     return ""
 
 
+def _split_top(body):
+    """A .upl line's fields: split on the commas that are not inside quotes or brackets."""
+    out, cur, depth, quote = [], "", 0, False
+    for ch in body:
+        if ch == '"':
+            quote = not quote
+        elif not quote and ch in "([":
+            depth += 1
+        elif not quote and ch in ")]":
+            depth -= 1
+        if ch == "," and not quote and depth == 0:
+            out.append(cur.strip()); cur = ""
+        else:
+            cur += ch
+    if cur.strip():
+        out.append(cur.strip())
+    return out
+
+
+def format_upl(text):
+    """A .upl keeps each character on one or two long lines: one field per line instead."""
+    out = []
+    for line in text.replace("\r\n", "\n").split("\n"):
+        m = re.match(r"^(\s*/?\w+)\s*=\s*\((.*)\)\s*$", line)
+        if not m:
+            out.append(line.rstrip())
+            continue
+        out.append(m.group(1) + "=(")
+        fields = _split_top(m.group(2))
+        out += ["    " + f + ("," if i < len(fields) - 1 else "") for i, f in enumerate(fields)]
+        out.append(")")
+    return "\n".join(out).strip("\n") + "\n"
+
+
 def upl_info(kf_dir, upl):
     """What a .upl character uses now: script package, mesh, voicepack and texture package (with files)."""
     from kf_defaults import find_utx
@@ -483,9 +549,12 @@ def restore_upl(kf_dir, upl, keep_mod=True):
     path = os.path.join(kf_dir, "System", upl)
     lines = open(path, encoding="latin-1").read().splitlines()
     original = next((l.strip()[1:] for l in lines if l.strip().lower().startswith("/player=(")), None)
-    if not original:
-        raise RuntimeError("%s has no original line to restore (it was not changed this way)" % upl)
     active = next((l.strip() for l in lines if l.strip().lower().startswith("player=(")), None)
+    if not original:
+        stock = official_upl_line(upl)
+        if not stock or _same_line(stock, active):
+            raise RuntimeError("%s has no original line to restore (it was not changed this way)" % upl)
+        original = stock
     with open(path, "w", encoding="latin-1", newline="\r\n") as fh:
         # the mod's line stays as /ModPlayer=: the character remains in the list and Undo can put it back
         fh.write("[Public]\n" + original + "\n" + ("/Mod" + active + "\n" if active and keep_mod else ""))
@@ -769,9 +838,16 @@ def decompile_u(kf_dir, pkg):
         if c != 0:
             continue
         m = re.search(rb"class\s+" + re.escape(name.encode("latin-1")) + rb"\s+(?:extends|expands)[^\x00]*", b, re.I)
-        if not m:
-            continue
-        text = m.group(0).decode("latin-1").replace("\r\n", "\n").replace("\n", "\r\n").rstrip()
+        if m:
+            text = m.group(0).decode("latin-1").replace("\r\n", "\n").replace("\n", "\r\n").rstrip()
+        else:                                # the author's .u keeps no script text: the class line is rebuilt from its header
+            if sup > 0 and sup <= len(exps):
+                sname = exps[sup - 1][2]
+            elif sup < 0 and -sup <= len(imps):
+                sname = imps[-sup - 1][2]
+            else:
+                continue
+            text = "// rebuilt from the compiled .u: it keeps no script text, only the class and its default values" + "\r\n" + "class %s extends %s;" % (name, sname)
         props = []
         try:
             props = _default_props(b, names, imps, exps, b[off:off + size], pkg)
@@ -1015,7 +1091,7 @@ def compile_package(kf_dir, pkg, log):
     finally:
         cm.purge_steam_appid()
         with open(ini, "wb") as fh:
-            fh.write(raw)                    # EditPackages back exactly as it was
+            fh.write(_ini_without(raw, enc, [pkg]))          # EditPackages back as it was, without a line a past compile left
         log("  KillingFloor.ini restored")
     for l in out.splitlines():
         if re.search(r"error|warning|success|compil", l, re.I):
@@ -1158,6 +1234,16 @@ def mod_info(kf_dir, entry):
             "client": bool(_u_path(kf_dir, name + "Mod")), "sp": bool(_u_path(kf_dir, name + "ModSP"))}
 
 
+def _ini_without(raw, enc, pkgs):
+    """The ini text as it was, minus any EditPackages= line of `pkgs`: the tool adds them only while UCC runs, so a
+    line left by an earlier interrupted compile is not carried forward."""
+    text = raw.decode(enc)
+    nl = "\r\n" if "\r\n" in text else "\n"
+    drop = {p.lower() for p in pkgs}
+    keep = [l for l in text.split(nl) if not (l.lower().startswith("editpackages=") and l.split("=", 1)[1].strip().lower() in drop)]
+    return nl.join(keep).encode(enc)
+
+
 def compile_packages(kf_dir, pkgs, log):
     """UCC make for several packages at once (EditPackages only while UCC runs; ini restored)."""
     system = os.path.join(kf_dir, "System")
@@ -1210,7 +1296,7 @@ def compile_packages(kf_dir, pkgs, log):
     finally:
         cm.purge_steam_appid()
         with open(ini, "wb") as fh:
-            fh.write(raw)
+            fh.write(_ini_without(raw, enc, pkgs))
         log("  KillingFloor.ini restored")
     for l in out.splitlines():
         if re.search(r"error|warning|success|compil", l, re.I):
@@ -1286,6 +1372,29 @@ def create_collection(kf_dir, share, jobs, log, removed=()):
         _create_collection(kf_dir, share, jobs, log, removed)
 
 
+def progress_log(real_log, total, unit):
+    """(mark, log): `log` passes every line on and also turns what UCC prints into "@@<percent>|<file>" marks (the
+    Compiling box reads them); `total` = how many packages' classes get written, `unit` = the .u that comes out."""
+    step = [0]
+
+    def mark(pct, text):
+        real_log("@@%d|%s" % (pct, text))
+
+    def log(line):
+        m = re.match(r"\s*(\S+)\\Classes: (.*)$", line)
+        if m:
+            step[0] += 1
+            mark(5 + int(35 * min(step[0], total) / total), "%s\\Classes\\%s" % (m.group(1), m.group(2).split(", ")[-1]))
+        elif "running UCC make" in line:
+            mark(45, unit + ".u")
+        else:
+            m = re.match(r"\s*wrote System\\(.+?) \(", line)
+            if m:
+                mark(90, "System\\" + m.group(1))
+        real_log(line)
+    return mark, log
+
+
 def _create_collection(kf_dir, share, jobs, log, removed=()):
     real_log, step = log, [0]
     total = max(1, 2 * len(jobs))
@@ -1347,11 +1456,16 @@ def assign_fields(job, species):
     return f
 
 
-def client_species(kf_dir, species):
-    """The client-sided species for a listed character ('XModSP.S' -> 'XMod.S' when XMod.u exists)."""
+def client_species(kf_dir, species, entry=None):
+    """The client-sided species for a listed character ('XModSP.S' -> 'XMod.S' when XMod.u exists).
+    A character of someone else's Server Perks pack has its client-sided package made as <Name>Mod (Name.Species)."""
     pkg, cls = species.split(".", 1)
     if pkg.lower().endswith("sp") and _u_path(kf_dir, pkg[:-2]):
         return pkg[:-2] + "." + cls
+    if entry:
+        name = base_name(entry)
+        if name and not pkg.lower().startswith(name.lower() + "mod") and _u_path(kf_dir, name + "Mod") and package_species(kf_dir, name + "Mod"):
+            return "%sMod.%sSpecies" % (name, name)
     return species
 
 
@@ -1369,12 +1483,12 @@ def has_records(path):
     return _REC_MEM[k]
 
 
-def sp_only(kf_dir, species):
+def sp_only(kf_dir, species, entry=None):
     """The character's species lives in a package with Server Perks records and no client-sided counterpart:
     assigned to a slot like that, the game's perk progression is switched off."""
     if "." not in (species or ""):
         return False
-    pkg = client_species(kf_dir, species).split(".")[0]
+    pkg = client_species(kf_dir, species, entry).split(".")[0]
     if pkg.lower().endswith("modsp"):
         return True
     u = _u_path(kf_dir, pkg)
@@ -1391,8 +1505,8 @@ def assign(kf_dir, upl, entry, log, mode="sp"):
     species = entry.get("species") or ""
     if "." not in species:
         raise RuntimeError("This character has no species class")
-    sp = client_species(kf_dir, species)
-    if mode == "client" and sp_only(kf_dir, species):
+    sp = client_species(kf_dir, species, entry)
+    if mode == "client" and sp_only(kf_dir, species, entry):
         raise NeedsClient(sp.split(".")[0][:-2] if sp.split(".")[0].lower().endswith("modsp") else base_name(entry))
     f = {"Mesh": entry["mesh"], "species": sp, "BodySkin": entry.get("body") or "",
          "FaceSkin": entry.get("face") or entry.get("body") or ""}
@@ -1495,6 +1609,16 @@ def delete_collection(kf_dir, name, log):
         for d in (os.path.join(kf_dir, p), os.path.join(kf_dir, p + "_bak")):
             if os.path.isdir(d):
                 shutil.rmtree(d, ignore_errors=True)
+    ini = os.path.join(system, "KillingFloor.ini")           # no EditPackages line is left for the deleted packages
+    try:
+        raw = open(ini, "rb").read()
+        enc = "utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig" if raw[:3] == b"\xef\xbb\xbf" else "latin-1"
+        new = _ini_without(raw, enc, pkgs)
+        if new != raw:
+            open(ini, "wb").write(new)
+            log("  KillingFloor.ini: removed the EditPackages line of %s" % ", ".join(pkgs))
+    except OSError:
+        pass
     files = [os.path.join(system, p + ".u") for p in pkgs]
     _recycle(files)
     for f in files:
@@ -1511,7 +1635,7 @@ def make_mod_folder(kf_dir, mode, entry, dest, log):
     if sp:       # <Name>ModSP, or the character's own package when that is its Server Perks one
         pkg = name + "ModSP" if _u_path(kf_dir, name + "ModSP") or not species_pkg.lower().endswith("sp") else species_pkg
     else:        # the package the vanilla characters' .upl lines point at
-        pkg = client_species(kf_dir, entry["species"]).split(".")[0] if species_pkg else name + "Mod"
+        pkg = client_species(kf_dir, entry["species"], entry).split(".")[0] if species_pkg else name + "Mod"
         if pkg.lower().endswith("modsp"):
             pkg = name + "Mod"
     u = _u_path(kf_dir, pkg)
@@ -1565,7 +1689,7 @@ def make_client_folder(kf_dir, name, pairs, dest, log):
     root = os.path.join(dest, "KF_" + name, name + "_KFMod")
     copies, seen, fields = [], set(), []
     for upl, entry in pairs:
-        sp = client_species(kf_dir, entry.get("species") or "")
+        sp = client_species(kf_dir, entry.get("species") or "", entry)
         pkg = sp.split(".")[0]
         if not sp or "." not in sp or pkg.lower().endswith("modsp"):
             raise RuntimeError("%s has no client-sided package yet - press Edit and Save to create it." % (entry.get("label") or entry.get("name")))

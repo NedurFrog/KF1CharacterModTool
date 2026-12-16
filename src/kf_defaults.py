@@ -133,8 +133,9 @@ def official_sleeves(kf_dir):
 
 def find_utx(kf_dir, package):
     """The package file holding `package`'s materials: Textures\\<pkg>.utx, or - since a mod can
-    keep its textures inside its mesh or static mesh package - Animations\\<pkg>.ukx / StaticMeshes\\<pkg>.usx."""
-    for folder, ext in (("Textures", ".utx"), ("Animations", ".ukx"), ("StaticMeshes", ".usx")):
+    keep its textures inside its mesh or static mesh package - Animations\\<pkg>.ukx / StaticMeshes\\<pkg>.usx -
+    or even inside its script package (System\\<pkg>.u, as a one-file mod like KamaelStreet_H does)."""
+    for folder, ext in (("Textures", ".utx"), ("Animations", ".ukx"), ("StaticMeshes", ".usx"), ("System", ".u")):
         d = os.path.join(kf_dir or "", folder)
         p = os.path.join(d, package + ext)
         if os.path.isfile(p):

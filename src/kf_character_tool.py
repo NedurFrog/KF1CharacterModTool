@@ -76,11 +76,12 @@ class Api:
                 "last": kf_paths.load_settings().get("last"),
                 "volume": kf_paths.load_settings().get("volume", 0.2),
                 "dup_texture": kf_paths.load_settings().get("dup_texture", True),
+                "u_extracted": kf_paths.load_settings().get("u_extracted", []),
                 "game_refs": {k: v["label"] for k, v in kf_vfs.GAME_REFS.items()}}
 
     def set_setting(self, key, value):
         """Small remembered settings: 'last' (character to reopen), 'volume'."""
-        if key not in ("last", "volume", "fp_favs", "dup_texture"):
+        if key not in ("last", "volume", "fp_favs", "dup_texture", "u_extracted"):
             return False
         st = kf_paths.load_settings()
         st[key] = value
@@ -222,6 +223,7 @@ class Api:
             return []
         for c in chars:
             c["has_ukx"] = kf_gamedata.ukx_exists(kf, c["mesh"])
+            c["in_u"] = c["has_ukx"] and kf_gamedata.mesh_in_u(kf, c["mesh"])          # the mesh sits inside the author's .u
         return chars
 
     def character_portrait(self, ref):
@@ -239,14 +241,14 @@ class Api:
         if entry.get("has_ukx"):
             pkg, mesh = entry["mesh"].split(".", 1)
             try:
-                err = kf_gamedata.mesh_rig_error(os.path.join(kf, "Animations", pkg + ".ukx"), mesh)
+                err = kf_gamedata.mesh_rig_error(kf_gamedata.mesh_file(kf, pkg) or os.path.join(kf, "Animations", pkg + ".ukx"), mesh)
             except Exception:  # noqa: BLE001
                 err = None                               # unreadable: reported below
             if err:
                 return {"error": err}
         if not psk and entry.get("has_ukx"):
             try:
-                psk = kf_vfs.mesh(os.path.join(kf, "Animations", entry["mesh"].split(".")[0] + ".ukx"),
+                psk = kf_vfs.mesh(kf_gamedata.mesh_file(kf, entry["mesh"].split(".")[0]),
                                   entry["mesh"].split(".", 1)[1])
                 kf_vfs.read_bytes(psk)
             except Exception as e:  # noqa: BLE001
@@ -273,7 +275,7 @@ class Api:
         skins = [entry.get("body"), entry.get("face")]
         extra = {}
         if entry.get("has_ukx"):
-            ukx = os.path.join(kf, "Animations", entry["mesh"].split(".")[0] + ".ukx")
+            ukx = kf_gamedata.mesh_file(kf, entry["mesh"].split(".")[0])
             for cls, name, tp in mesh_materials(ukx):
                 if tp:
                     extra.setdefault(name.lower(), tp + "." + name)
@@ -1107,6 +1109,7 @@ class Api:
                     skins = [c.get("body"), c.get("face")]
                     todo += [skins[i] if i < 2 and skins[i] else own.get(m.lower()) for i, m in enumerate(mats)]
                     todo += [c.get("portrait"), c.get("sleeves")]
+                todo += [own.get(m.lower()) for m in mats]          # the model's own material slots count as used too (a skin override only bypasses them)
                 seen = set()
                 while todo:
                     ref = todo.pop()
@@ -1986,26 +1989,28 @@ class Api:
         if not kf_paths.is_kf_dir(cm.KF_DIR):
             return []
         out = kf_compile.list_meshes(cm.KF_DIR)
-        # used = some mod character (a .upl line or a record class) shows this mesh - packs included
-        used = {(c.get("mesh") or "").lower() for c in kf_gamedata.list_characters(cm.KF_DIR) if not c.get("unregistered")}
+        # used = some mod character (a .upl line, a record class or a species class in a mod's .u) shows this mesh - packs included
+        used = {(c.get("mesh") or "").lower() for c in kf_gamedata.list_characters(cm.KF_DIR)}
         for m in out:
             n = re.sub(r"[^A-Za-z0-9_]", "_", m["name"])
             m["pkg"] = m["ref"].lower() in used or bool(kf_compile._u_path(cm.KF_DIR, n + "Mod") or kf_compile._u_path(cm.KF_DIR, n + "ModSP"))
         return out
 
     def compile_voice_used(self):
-        """The .uax files that some mod package takes its sounds from (lower-case file names)."""
+        """The .uax (or .ukx, when the voicepack is inside one) files that some mod package takes its sounds from (lower-case file names)."""
         if not kf_paths.is_kf_dir(cm.KF_DIR):
             return []
         sounds = os.path.join(cm.KF_DIR, "Sounds")
         have = {f.lower() for f in os.listdir(sounds)} if os.path.isdir(sounds) else set()
+        anims = os.path.join(cm.KF_DIR, "Animations")
+        have |= {f.lower() for f in os.listdir(anims) if f.lower().endswith(".ukx")} if os.path.isdir(anims) else set()      # a voicepack that sits inside a .ukx
         used = set()
         for path in kf_gamedata.custom_packages(cm.KF_DIR).values():
             try:
                 _n, imps, _e = kf_ukxmesh.package_index(path)
             except Exception:  # noqa: BLE001
                 continue
-            used |= {im[2].lower() + ".uax" for im in imps if im[0] == "Package" and im[1] == 0 and im[2].lower() + ".uax" in have}
+            used |= {im[2].lower() + ext for im in imps if im[0] == "Package" and im[1] == 0 for ext in (".uax", ".ukx") if im[2].lower() + ext in have}
         return sorted(used)
 
     def compile_info(self, mesh):
@@ -2069,6 +2074,8 @@ class Api:
             mp, _, mn = mesh.partition(".")
             ukx = os.path.join(kf, "Animations", mp + ".ukx")
             if not os.path.isfile(ukx):
+                ukx = os.path.join(kf, "System", mp + ".u")        # a one-file mod keeps its mesh inside the script package
+            if not os.path.isfile(ukx):
                 bad.append("model")
             else:
                 try:        # the exact Group.Mesh path must be a SkeletalMesh in that .ukx
@@ -2103,6 +2110,8 @@ class Api:
         if not kf_paths.is_kf_dir(cm.KF_DIR):
             return []
         out = kf_gamedata.list_characters(cm.KF_DIR)
+        gone = {x.lower() for x in kf_paths.load_settings().get("u_extracted", [])}      # meshes that were extracted from an author's .u: the new pack's character is listed instead
+        out = [c for c in out if (c.get("mesh") or "").lower() not in gone]
         for c in out:
             pkg = (c.get("mesh") or "").split(".")[0]
             c["missing_mesh"] = not (pkg and kf_gamedata.ukx_exists(cm.KF_DIR, pkg))
@@ -2141,7 +2150,7 @@ class Api:
     def compile_sp_check(self, entry):
         """True when assigning this character would use a Server Perks-only package (perks would be off)."""
         try:
-            return {"sp_only": kf_compile.sp_only(cm.KF_DIR, entry.get("species") or "")}
+            return {"sp_only": kf_compile.sp_only(cm.KF_DIR, entry.get("species") or "", entry)}
         except Exception as e:  # noqa: BLE001
             return {"error": str(e)}
 
@@ -2192,12 +2201,16 @@ class Api:
 
         def work():
             try:
-                say("  %sMod.u is missing - making it from the character's mesh, textures and voicepack" % name)
-                with kf_compile.scratch_sources(cm.KF_DIR, [name + "Mod"], say):
-                    kf_compile.write_sources(cm.KF_DIR, job, say)
-                    kf_compile.compile_packages(cm.KF_DIR, [name + "Mod"], say)
+                mark, plog = kf_compile.progress_log(say, 1, name + "Mod")
+                mark(2, "Checking %sMod" % name)
+                plog("  %sMod.u is missing - making it from the character's mesh, textures and voicepack" % name)
+                with kf_compile.scratch_sources(cm.KF_DIR, [name + "Mod"], plog):
+                    kf_compile.write_sources(cm.KF_DIR, job, plog)
+                    kf_compile.compile_packages(cm.KF_DIR, [name + "Mod"], plog)
+                mark(95, "System\\" + upl)
                 fresh = dict(entry, species="%sMod.%sSpecies" % (name, name))
                 kf_compile.assign(cm.KF_DIR, upl, fresh, say)
+                mark(100, "System\\" + upl)
             except cm.Cancelled:
                 self._ok = False; self._cancelled = True
                 say("Cancelled.")
@@ -2443,6 +2456,74 @@ class Api:
                 return m["ref"]
         return ref
 
+    def extract_apply(self, job):
+        """A mesh that sat inside an author's .u was extracted to a new pack (job: source_mesh, pack, mesh, name).
+        Makes <Name>Mod / <Name>ModSP from the new .ukx and moves the vanilla slots that used the author's package onto
+        them, so the existing character references the extracted files. job["dry"]: only says what it would do."""
+        kf = cm.KF_DIR
+        src = job.get("source_mesh") or ""
+        author = next((c for c in kf_gamedata.list_characters(kf) if (c.get("mesh") or "").lower() == src.lower()), None)
+        if not author:
+            return {"error": "The character of %s is not in the list any more." % src}
+        name = job.get("name") or ""
+        if not re.match(r"^[A-Za-z][A-Za-z0-9_]*$", name):
+            return {"error": "The package name must be letters, digits and _, starting with a letter."}
+        src_pkg = src.split(".")[0].lower()
+        slots = [u["file"] for u in kf_compile.list_upls(kf) if (u.get("species") or "").split(".")[0].lower() == src_pkg]
+        info_m = kf_compile.mod_info(kf, author)
+        cjob = {"name": name, "package": None, "ukx": job["pack"] + ".ukx", "mesh": job["mesh"], "uax": info_m.get("uax"),
+                "voice_group": (info_m.get("voice_group") or None) if info_m.get("uax") else None,
+                "female": info_m.get("female"), "bio": author.get("bio") or ""}
+        if job.get("dry"):
+            return {"slots": slots, "job": cjob, "packages": [name + "Mod", name + "ModSP"]}
+        info = self.compile_info({"ukx": cjob["ukx"], "mesh": cjob["mesh"]})
+        if info.get("error"):
+            return info
+        voice = self.compile_voice(cjob["uax"], cjob.get("voice_group")) if cjob["uax"] else {"refs": {}}
+        if voice.get("error"):
+            return voice
+        full = dict(cjob, mesh_ref=self._mesh_ref(cjob), skins=info["skins"],
+                    utx=info["tex_file"] if info["tex_folder"] == "Textures" else cjob["ukx"],
+                    portrait=info["portrait"], sleeves=info["sleeves"], voice=voice["refs"])
+        with self._lock:
+            if self._running:
+                return {"error": "already running"}
+            self._running, self._ok, self._lines = True, True, []
+            self._cancelled = False
+            cm.reset_cancel()
+
+        def say(line):
+            with self._lock:
+                self._lines.append(line)
+
+        def work():
+            try:
+                mark, plog = kf_compile.progress_log(say, 2, name + "Mod")
+                mark(2, "Checking %sMod" % name)
+                kf_compile.create_mod(kf, full, plog)
+                mark(95, "System\\*.upl")
+                new = next((c for c in kf_gamedata.list_characters(kf)
+                            if (c.get("species") or "").split(".")[0].lower() in (name.lower() + "mod", name.lower() + "modsp")
+                            and (c.get("mesh") or "").lower().endswith("." + cjob["mesh"].lower())), None)
+                if not new:
+                    raise RuntimeError("%sMod was compiled but its character is not in the list" % name)
+                for f in slots:
+                    kf_compile.assign(kf, f, new, say)
+                    say("  %s: now uses %sMod" % (f, name))
+                mark(100, "Done")
+            except cm.Cancelled:
+                self._ok = False; self._cancelled = True
+                say("Cancelled.")
+            except (Exception, SystemExit) as e:  # noqa: BLE001
+                self._ok = False
+                say("ERROR " + str(e))
+            finally:
+                with self._lock:
+                    self._running = False
+
+        threading.Thread(target=work, daemon=True).start()
+        return {"started": True, "slots": slots, "packages": [name + "Mod", name + "ModSP"]}
+
     def compile_create(self, job):
         """job: name, ukx, mesh, uax, female, bio, package (optional: the package several characters share).
         Writes and compiles <Name>Mod and <Name>ModSP, or the shared <Package> and <Package>SP."""
@@ -2486,6 +2567,16 @@ class Api:
 
         threading.Thread(target=work, daemon=True).start()
         return {"started": True}
+
+    def compile_upl_read(self, upl):
+        """The text of a vanilla character's .upl, one field per line (for the viewer)."""
+        if not re.match(r"^[^\\/:]+\.upl$", upl or "", re.I):
+            return {"error": "not a .upl file"}
+        try:
+            text = open(os.path.join(cm.KF_DIR, "System", upl), encoding="latin-1").read()
+        except OSError as e:
+            return {"error": str(e)}
+        return {"text": kf_compile.format_upl(text)}
 
     def compile_upl_info(self, upl):
         try:

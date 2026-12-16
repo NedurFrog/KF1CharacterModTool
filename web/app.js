@@ -849,12 +849,14 @@
           keepOpen: !0,
           onClick: () => {
             let e = Xe("kdName").value.trim();
+            Xe("kdNameErr").className = "e small";
             if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(e)) {
               Xe("kdNameErr").textContent = "Use letters, digits and _ only, starting with a letter.";
               return;
             }
             if (E.lines.some((t) => t !== n && t.name.toLowerCase() === e.toLowerCase())) {
-              Xe("kdNameErr").textContent = "Another voiceline already has that name.";
+              Xe("kdNameErr").className = "w small";                       // yellow: a warning, not a broken name
+              Xe("kdNameErr").textContent = "Another voiceline already uses the same name.";
               return;
             }
             (Le.closeDialog(), (n.name = e), la(), Ln());
@@ -1003,7 +1005,7 @@
       (e.scrollTop = t));
     let r = Xe("vArray");
     if (((Xe("vArrayHead").textContent = "Sounds"), (Xe("vAdd").disabled = Xe("vEmpty").disabled = !E.cur), (r.innerHTML = ""), !E.cur)) {
-      r.innerHTML = '<div class="vhint">Choose a sound group on the left.</div>';
+      r.innerHTML = "";
       return;
     }
     ((E.groups[E.cur] || []).forEach((a, o) => {
@@ -1660,7 +1662,7 @@
       };
     Ye.kfDialog(
       existing ? "Edit Character Collection" : "Create new character collection",
-      `<input id="kdName" class="kname" placeholder="Collection name" spellcheck="false"${existing ? ` value="${dn(existing.name)}" readonly` : ""}><div class="e small" id="kdNameErr"></div>
+      `<div id="kdNameRow"><input id="kdName" class="kname" placeholder="Collection name" spellcheck="false"${existing ? ` value="${dn(existing.name)}" readonly` : ""}><div class="e small" id="kdNameErr"></div></div>
        <div id="collBox"><div><div class="collh">Mod</div><div class="collist" id="collAll"></div></div>
        <div><div class="collh">Collection</div><div class="collist" id="collIn"></div></div></div>`,
       [
@@ -1673,7 +1675,7 @@
             let name = De("kdName").value.trim(),
               err = (x) => (De("kdNameErr").textContent = x);
             if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(name)) return err("Use letters, digits and _ only, starting with a letter.");
-            if (!inside.size) return err("Drag at least one character into the collection.");
+            if (inside.size < 2) return err("You need at least two characters to create character collection.");
             let by = (set) => [...set].sort((a, b) => a - b).map((i) => ne.mods[i]),
               r = await Ye.api("compile_collection", name, by(inside), by([...original].filter((i) => !inside.has(i))));
             if (r.error) return err(r.error);
@@ -1825,6 +1827,11 @@
           row.dataset.row = i;
           slot.classList.add("slot");
           mod.classList.add("mod");
+          targets.length === 1 && [slot, mod].forEach((el) => {          // the big pictures use the large copy: the small one gets blurry
+            let big = ne.large.get(el.dataset.p),
+              im = el.querySelector("img");
+            big && im && (im.src = big);
+          });
           if (!u) {
             slot.classList.add("empty");
             slot.querySelector(".ph").innerHTML = "";
@@ -1968,7 +1975,7 @@
         g.get(k).push(m);
       });
     });
-    return [...g].map(([name, members]) => ({ name, members }));
+    return [...g].filter(([, l]) => l.length > 1).map(([name, members]) => ({ name, members }));   // one character = a plain character, not a collection
   }
   async function xp() {
     ne.pkgOf = ne.pkgOf || new Map();            // kept between reloads: the cards must not vanish while it rescans
@@ -2024,6 +2031,12 @@
   }
   var __editSnap = () =>
     JSON.stringify([da(), De("cPack").value, De("cMesh").value, De("cUax").value, De("cVgrp").value, De("bio").value, !!ne.female]);
+  function __expImg() {
+    let im = De("cExpImg"),
+      p = im.dataset.p,
+      u = p && (ne.large.get(p) || ne.thumbs.get(p));
+    u ? im.getAttribute("src") !== u && im.setAttribute("src", u) : im.removeAttribute("src");      // the portrait of the selected character above its name
+  }
   function Qh(n, e, t, i, __pend, __bad) {
     let s = document.createElement("div");
     s.className = "utile" + (t ? " sel" : "");
@@ -2033,6 +2046,16 @@
       (s.dataset.p = e || ""),
       s
     );
+  }
+  // a mod character on a vanilla slot: "pend" = the slot is not saved yet, "mod" (green) = saved
+  function __assignState(m) {
+    let st = "";
+    ne.upls.forEach((u) => {
+      let v = ne.upl === u.file ? ne.slot : ne.pend.get(u.file),
+        now = v === void 0 ? Ul(u) : v;
+      now === m && (__isPendingValue(u, v) ? (st = "pend") : st || (st = "mod"));
+    });
+    return st;
   }
   function ms() {
     let n = De("cMods");
@@ -2052,6 +2075,7 @@
     (ne.mods.forEach((i, s) => {
         let r = Qh(i.label, i.portrait, ne.mod === i, !1);
         ((r.title = i.label),
+          ((st) => st && r.querySelector(".un").classList.add(st === "pend" ? "pend" : "mod"))(__assignState(i)),
           (i.missing_mesh || ne.voiceMissing.has(i) || ((ne.scan && ne.scan.get(__mk(i))) || []).length) && r.querySelector(".un").classList.add("miss"),
           ((ne.scan && ne.scan.get(__mk(i))) || []).length && (r.title += `\nMissing: ${ne.scan.get(__mk(i)).join(", ")}`),
           (r.dataset.i = s),
@@ -2082,10 +2106,25 @@
       }),
       n.appendChild(e),
       (De("cEdit").disabled = De("cDelete").disabled = !ne.mod));
+    // right click on empty space of the mod panel: the same two choices as the + button
+    De("cModP").oncontextmenu = (ev) => {
+      if (ev.target.closest(".utile, button, #cExpP, #cModBtns")) return;
+      ev.preventDefault();
+      Ye.popMenuAt(ev.clientX, ev.clientY, [["New Character", () => Ll("create")], ["New Character Collection", __collDlg]]);
+      let kids = [...document.querySelectorAll("#pmenu > div")];
+      kids[0] && kids[0].classList.add("mnew");
+      kids[1] && kids[1].classList.add("mcoll");
+    };
     // the export buttons beside the mod list work on the selected mod character or collection
     {
       let sel = ne.mod ? "mod" : ne.coll ? "coll" : null,
         c = sel === "coll" ? __colls().find((x) => x.name === ne.coll) : null;
+      let nm = De("cExpName"),
+        txt = sel === "mod" ? ne.mod.label : c ? c.name : "";
+      let pt = sel === "mod" ? ne.mod.portrait : c ? c.members[0].portrait : null;
+      (De("cExpImg").dataset.p = pt || ""), __expImg();
+      ((nm.textContent = txt), (nm.style.fontSize = "22px"));
+      for (let px = 22; txt && nm.clientWidth && nm.scrollWidth > nm.clientWidth && px > 8; ) nm.style.fontSize = --px + "px";     // always one line: a long name gets smaller
       ((De("cExpSP").disabled = De("cExpCL").disabled = !(sel === "mod" || c)),
         (De("cExpSP").onclick = () => (sel === "mod" ? eu("serverperks", ne.mod) : c && __euColl(c))),
         (De("cExpCL").onclick = () => (sel === "mod" ? __clientDlg([ne.mod], __baseName(ne.mod)) : c && __clientDlg(c.members, c.name))));
@@ -2093,21 +2132,47 @@
     let t = De("cPick");
     ((t.innerHTML = ""),
       ne.upls.forEach((i) => {
-        let s = Qh(i.default, i.portrait, ne.upl === i.file, !!(i.taken_by || i.ours), __isPending(i), !!(i.sp_only && (i.taken_by || i.ours)));
+        let s = Qh(i.default, __tilePortrait(i), ne.upl === i.file, !!(i.taken_by || i.ours), __isPending(i), !!(i.sp_only && (i.taken_by || i.ours)));
         ((s.title = i.default),
           (s.dataset.f = i.file),
           (s.onclick = () => {
             s.dataset.dragged || (__pickUpl(i.file), ms());
           }),
+          (s.onmousedown = (ev) => ev.button === 1 && ev.preventDefault()),
+          (s.onauxclick = (ev) => ev.button === 1 && (ev.preventDefault(), __showUpl(i))),
           (s.oncontextmenu = (ev) => {
             ev.preventDefault();
             ev.stopPropagation();
-            Ye.popMenuAt(ev.clientX, ev.clientY, [["Reset", () => __resetOne(i)], ["Reset all", __resetAll]]);
+            ne.upl === i.file || (__pickUpl(i.file), ms());          // the card is selected first
+            Ye.popMenuAt(ev.clientX, ev.clientY, [["Clear", () => __resetOne(i)], ["Clear all", __resetAll]]);
           }),
           t.appendChild(s));
       }),
       ur(),
-      yp());
+      yp(),
+      __listUi());
+  }
+  // middle click on a vanilla character: its .upl, one field per line
+  async function __showUpl(u) {
+    let x = await Ye.api("compile_upl_read", u.file),
+      esc = (t) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"),
+      html = x.error
+        ? esc(x.error)
+        : x.text
+            .split("\n")
+            .map((l) => {
+              let m = /^(\s*)(\/?[A-Za-z]\w*)(=)(.*?)(,?)$/.exec(l);
+              if (/^\s*\[/.test(l)) return `<span class="hm">${esc(l)}</span>`;
+              if (!m) return esc(l);
+              let v = m[4].startsWith("(") ? esc(m[4]) : /^"/.test(m[4]) ? `<span class="hs">${esc(m[4])}</span>` : /^[-+]?[\d.]+$/.test(m[4]) ? `<span class="hn">${esc(m[4])}</span>` : `<span class="ht">${esc(m[4])}</span>`;
+              return `${m[1]}<span class="hp">${esc(m[2])}</span>=${v}${m[5]}`;
+            })
+            .join("\n");
+    Ye.kfDialog(
+      u.file,
+      `<div class="small" style="color:#a1a0a1;margin:4px 0">System\\${dn(u.file)}</div><pre id="srcTxt" style="width:100%;box-sizing:border-box">${html}</pre>`,
+      [{ label: "Back" }],
+    );
   }
   // a character whose mod slot was changed (a new mod, or emptied) and not saved yet shows in yellow;
   // the change is remembered while other characters are looked at
@@ -2141,38 +2206,21 @@
     await ua();
   }
   function __resetAll() {
-    Ye.kfDialog(
-      "Reset all vanilla characters?",
-      `<div class="e">This can not be undone.</div>`,
-      [
-        { label: "NO" },
-        {
-          label: "YES",
-          primary: !0,
-          onClick: async () => {
-            let done = window.__saving ? window.__saving() : () => {};
-            try {
-              for (let u of ne.upls.filter((x) => x.modified)) {
-                let r = await Ye.api("compile_restore", u.file);
-                r && r.error ? Ye.log(`${u.file}: ${r.error}`) : Ye.log(`${u.file}: back to the game's own character`);
-              }
-            } finally {
-              done();
-            }
-            let all = ne.upls.filter((x) => x.modified).map((x) => ({ f: x.file, from: Ul(x), to: null }));
-            all.length && ((ne.undo = ne.undo || []).push(all), (ne.redo = []));
-            ne.pend.clear();
-            ne.slot = void 0;
-            await ua();
-          },
-        },
-      ],
-    );
+    __stash();
+    ne.upls.filter((x) => x.modified).forEach((x) => ne.pend.set(x.file, null));
+    ne.slot = ne.upl && ne.pend.has(ne.upl) ? ne.pend.get(ne.upl) : ne.slot;
+    ms();
+  }
+  // the card shows what the slot will be: the vanilla portrait when its mod is taken out (not saved yet), the new mod's when one is put in
+  function __tilePortrait(u) {
+    let v = ne.upl === u.file ? ne.slot : ne.pend.get(u.file);
+    return !__isPendingValue(u, v) ? u.portrait : v === null ? u.orig_portrait || u.portrait : v.portrait || u.portrait;
+  }
+  function __isPendingValue(u, v) {
+    return v !== void 0 && v !== Ul(u) && !(v === null && !u.modified);
   }
   function __isPending(u) {
-    let cur = Ul(u),
-      v = ne.upl === u.file ? ne.slot : ne.pend.get(u.file);
-    return v !== void 0 && v !== cur && !(v === null && !u.modified);
+    return __isPendingValue(u, ne.upl === u.file ? ne.slot : ne.pend.get(u.file));
   }
   function __stash() {
     ne.upl && ne.slot !== void 0 ? ne.pend.set(ne.upl, ne.slot) : ne.upl && ne.pend.delete(ne.upl);
@@ -2215,6 +2263,10 @@
       i = (s) => {
         let r = e.getBoundingClientRect();
         return s.clientX >= r.left && s.clientX <= r.right && s.clientY >= r.top && s.clientY <= r.bottom;
+      },
+      vanAt = (s) => {                  // the vanilla character card under the mouse (a mod card dropped on it is assigned to it)
+        let el = document.elementFromPoint(s.clientX, s.clientY);
+        return (el && el.closest && el.closest("#cPick .utile")) || null;
       };
     (document.addEventListener("mousedown", (s) => {
       if (s.button !== 0 || Ye.state.tab !== "compile") return;
@@ -2237,6 +2289,11 @@
           let o = n.el.querySelector("img");
           t.innerHTML = o ? `<img src="${o.src}" alt="">` : "";
         }
+        document.querySelectorAll("#cPick .utile.dropt").forEach((x) => x.classList.remove("dropt"));
+        if (n.kind === "mod") {
+          let v = vanAt(s);
+          v && v.classList.add("dropt");
+        }
         let r = i(s),
           a = n.kind === "outV" || n.kind === "outM";
         if (
@@ -2255,8 +2312,15 @@
       document.addEventListener("mouseup", (s) => {
         if (!n) return;
         let r = n;
+        document.querySelectorAll("#cPick .utile.dropt").forEach((x) => x.classList.remove("dropt"));
         if (((n = null), t.classList.add("hidden"), e.classList.remove("drop"), !r.moved)) {
           ur();
+          return;
+        }
+        let vt = r.kind === "mod" ? vanAt(s) : null;
+        if (vt && vt.dataset.f) {          // a mod card dropped straight on a vanilla card: that one gets the mod character
+          ((r.el.dataset.dragged = "1"), setTimeout(() => delete r.el.dataset.dragged, 0));
+          (__pickUpl(vt.dataset.f), (ne.slot = r.item), ms(), __commit());
           return;
         }
         ((r.el.dataset.dragged = "1"),
@@ -2295,6 +2359,7 @@
           (ne.thumbs.set(e, Ye.makeThumb(i, 160)),
             ne.large.set(e, Ye.makeThumb(i, 512)),
             i.dispose(),
+            __expImg(),
             document.querySelectorAll(`#compileView [data-p="${CSS.escape(e)}"]`).forEach((s) => {
               if (s.classList.contains("cport")) {
                 if (!s.querySelector("img")) {
@@ -2419,7 +2484,7 @@
     );
   }
   // runs one change on disk: a mod on the slot (compiles when its species package needs it), or back to the game's own
-  async function __doAssign(file, e, mode, spmode) {
+  async function __doAssign(file, e, mode, spmode, prog) {
     let t = e ? await Ye.api("compile_assign", file, e, spmode || "sp") : await Ye.api(mode === "reapply" ? "compile_reapply" : "compile_restore", file);
     if (t.error) return { error: t.error };
     if (t.started) {
@@ -2427,7 +2492,11 @@
       let p = await new Promise((s) => {
         let r = setInterval(async () => {
           let a = await Ye.api("poll");
-          (a.lines.forEach((o) => Ye.log(o)), a.running || (clearInterval(r), s(a)));
+          (a.lines.forEach((o) => {
+            let m = /^@@(\d+)\|(.*)$/.exec(o);
+            m && prog ? prog(m[1], m[2]) : m || Ye.log(o);          // the progress marks go to the box, not the Log
+          }),
+            a.running || (clearInterval(r), s(a)));
         }, 400);
       });
       if (p.cancelled) return { cancelled: !0 };
@@ -2437,39 +2506,87 @@
     (t.lines || []).forEach((i) => Ye.log(i));
     return { ok: !0 };
   }
-  // the slot was changed: it is saved at once (Ctrl+Z / Ctrl+Y step through the changes)
-  async function bp() {
-    let n = ne.upls.find((i) => i.file === ne.upl);
-    if (!n || ne.slot === void 0) return;
-    let e = ne.slot,
-      from = Ul(n),
-      spmode = "sp";
-    // only a Server Perks package: perk progression would be off. Cancel still assigns it (the slot name turns red)
-    if (e && (await Ye.api("compile_sp_check", e)).sp_only)
-      spmode = await new Promise((res) =>
-        Ye.kfDialog("Server Perks only", "<div>Assigning character with only server-perk package will disable perk progression, do you want to create a client-sided version?</div>", [
-          { label: "Cancel", onClick: () => res("sp") },
-          { label: "Confirm", primary: !0, onClick: () => res("client") },
-        ]),
+  // Save Character List: every pending assignment is written to its .upl (Ctrl+Z / Ctrl+Y step through the saved changes)
+  async function __saveList() {
+    __stash();
+    let items = ne.upls.filter((u) => ne.pend.has(u.file) && __isPendingValue(u, ne.pend.get(u.file)));
+    if (!items.length) return;
+    let steps = [],
+      bad = [],
+      spOnly = [];
+    // one question for the whole list, before anything is written (the "Saving" box would cover it): characters that only have a
+    // Server Perks package would switch perk progression off on a vanilla slot. Cancel saves nothing; Confirm makes client-sided versions.
+    for (let u of items) {
+      let e = ne.pend.get(u.file);
+      e && !spOnly.includes(e) && (await Ye.api("compile_sp_check", e)).sp_only && spOnly.push(e);
+    }
+    if (spOnly.length) {
+      let go = await new Promise((res) =>
+        Ye.kfDialog(
+          "Detected Server Perk only character for Client-Sided",
+          `<div class="w" style="margin-bottom:10px">${spOnly.map((m) => dn(m.label)).join(", ")}</div><div>Characters with only server-perk package will disable perk progression when used for client-sided. Do you want to create client-sided versions for them?</div>`,
+          [
+            { label: "Cancel", onClick: () => res(!1) },
+            { label: "Confirm", primary: !0, onClick: () => res(!0) },
+          ],
+        ),
       );
-    let done = window.__saving ? window.__saving() : () => {},
-      r;
+      if (!go) return;
+    }
+    let done = window.__saving ? window.__saving() : () => {};
     try {
-      r = await __doAssign(n.file, e, void 0, spmode);
+      for (let u of items) {
+        let e = ne.pend.get(u.file),
+          from = Ul(u),
+          spmode = e && spOnly.includes(e) ? "client" : "sp";
+        let r = await __doAssign(u.file, e, void 0, spmode, done.show);
+        if (r.cancelled) {
+          Ye.log("Saving cancelled");
+          break;
+        }
+        if (r.error) {
+          bad.push(`${u.file}: ${r.error}`);
+          continue;
+        }
+        steps.push({ f: u.file, from, to: e });
+        ne.pend.delete(u.file);
+        Ye.log(e ? `${u.file}: now ${e.label}` : `${u.file}: back to the game's own character`);
+      }
     } finally {
       done();
     }
-    if (r.cancelled) return (Ye.log("Saving cancelled"), await ua());
-    if (r.error) return (await ua(), Ye.kfDialog("Cannot save", `<div class="e">${dn(r.error)}</div>`, Jn));
-    ((ne.undo = ne.undo || []).push([{ f: n.file, from, to: e }]), (ne.redo = []));
-    (Ye.log(e ? `${n.file}: now ${e.label}` : `${n.file}: back to the game's own character`), await ua());
+    steps.length && ((ne.undo = ne.undo || []).push(steps), (ne.redo = []));
+    ne.slot = ne.upl && ne.pend.has(ne.upl) ? ne.pend.get(ne.upl) : void 0;
+    await ua();
+    bad.length && Ye.kfDialog("Cannot save", `<div class="e">${bad.map(dn).join("<br>")}</div>`, Jn);
+  }
+  // Reset Character List: every unsaved change is dropped
+  function __resetList() {
+    Ye.kfDialog("Undo Changes", `<div>Any unsaved changes to the character list will be lost.</div>`, [
+      { label: "NO" },
+      {
+        label: "YES",
+        primary: !0,
+        onClick: () => {
+          ne.pend.clear();
+          ne.slot = void 0;
+          ms();
+        },
+      },
+    ]);
+  }
+  function __listUi() {
+    let n = ne.upls.filter(__isPending).length;
+    De("btnListSave").disabled = !n;
+    De("btnListReset").classList.toggle("hidden", !n);
   }
   function __changed() {
     let n = ne.upls.find((i) => i.file === ne.upl);
     return !!n && ne.slot !== void 0 && ne.slot !== Ul(n) && !(ne.slot === null && !n.modified);
   }
+  // the change stays pending (yellow) until Save Character List
   async function __commit() {
-    __changed() ? await bp() : ((ne.slot = void 0), ms());
+    __changed() ? (__stash(), ms()) : (ne.upl && ne.pend.delete(ne.upl), (ne.slot = void 0), ms());
   }
   function __baseName(m) {
     let sp = ((m.species || "").split(".")[0].match(/^(.+?)Mod(SP)?$/) || [])[1];
@@ -24866,7 +24983,7 @@ void main() {
       all = [...__anWeps.entries()].filter(([k]) => k !== "other").map(([k, g]) => ({ k, label: g.label, e: __anEntry(k) })),
       isFav = (x) => x.e && f.has(x.e.cls),
       // the same order as the first person list (perk by perk); the ones with no perk go to the bottom, "Other" last
-      pos = (x) => (x.e && PERK_ICONS[x.e.perk] ? __anFp.indexOf(x.e) : 1e6 + (x.e ? __anFp.indexOf(x.e) : 1e4)),
+      pos = (x) => (x.e && PERK_NAMES.has(x.e.perk) ? __anFp.indexOf(x.e) : 1e6 + (x.e ? __anFp.indexOf(x.e) : 1e4)),
       sort = (a, b) => pos(a) - pos(b) || a.label.localeCompare(b.label),
       fav = all.filter(isFav).sort(sort),
       rest = all.filter((x) => !isFav(x)).sort(sort),
@@ -24912,7 +25029,6 @@ void main() {
       });
       __anFp = (await Ne("fp_weapons")) || [];
       se.favs = se.favs || (await Ne("fp_favs")) || [];
-      await __fpIcons();
       __w3 = ((await Ne("weapon3rd_list")) || []).map((m) => m.replace(/_3rd$/i, ""));
       __anWeps.get("other").names.sort((a, b) => a.localeCompare(b));
       let wep = ee("aWep"),
@@ -25544,7 +25660,8 @@ void main() {
   function __fpIdle(w) {
     return Math.max(0, w.anims.findIndex((x) => x.toLowerCase() === "idle"));
   }
-  var PERK_ICONS = {};
+  var PERK_ICONS = {},
+    PERK_NAMES = new Set(["Medic", "Support", "Sharpshooter", "Commando", "Berserker", "Firebug", "Demolitions"]);   // the weapon list is sorted by these; the icons themselves load later, in the background
   async function __fpIcons() {
     let m = (await Ne("fp_perk_icons")) || {};
     for (let k in m) PERK_ICONS[k] = m[k];
@@ -26119,6 +26236,8 @@ void main() {
     }
     let e = A.tab === "char" && !!A.psk;
     if ((n.classList.toggle("hidden", !e), !e)) return;
+    if (A.locked) return (n.classList.remove("dirty", "clean"), n.classList.add("locked"), (n.textContent = "Unique packaged character can't be edited"));
+    n.classList.remove("locked");
     let t = !!(A.pack || A.importPack),
       i = t ? "Model pack" : "Model",
       s = !A.savedSnap || _mSnap() !== A.savedSnap || !!A.renamedPkg || !!A.importPack;
@@ -26132,6 +26251,7 @@ void main() {
   function Vf() {
     let n = !!A.psk;
     (ee("emptyMsg").classList.toggle("hidden", n),
+      document.body.classList.toggle("nomodel", !n),      // no model in the 3D view yet: no animation list or Scale bar
       ee("btnRow") && ee("btnRow").classList.toggle("hidden", !n && !A.hasChars),
       (ee("emptyText").textContent = A.cfg.kf_ok ? "Import .psk here" : "Locate your Killing Floor folder"),
       ee("info").classList.toggle("hidden", !n && !A.emptyPack && !A.hasChars),
@@ -26357,7 +26477,28 @@ void main() {
       xt("! " + i.message);
     }
   }
+  // a character whose mesh is inside the author's .u and was not extracted: view only
+  // view only: slots and textures can be clicked and looked at, but no menu, drag, drop, rename or delete reaches the editor
+  ["contextmenu", "dblclick", "dragstart", "dragover", "drop"].forEach((t) =>
+    window.addEventListener(t, (ev) => A.locked && ev.target.closest && ev.target.closest("#pslots, #pright") && (ev.preventDefault(), ev.stopPropagation()), !0),
+  );
+  // a click selects, but a press that starts on a slot or a texture never turns into a drag (nothing can be dropped anywhere)
+  let __lockPress = !1;
+  window.addEventListener("mousedown", (ev) => (__lockPress = !!(A.locked && ev.target.closest && ev.target.closest("#pslots .perk, #texViewer .ttile, #texViewer .tfold"))), !0);
+  window.addEventListener("mouseup", () => setTimeout(() => (__lockPress = !1), 0), !0);
+  window.addEventListener("mousemove", (ev) => __lockPress && A.locked && ev.stopPropagation(), !0);
+  window.addEventListener(
+    "keydown",
+    (ev) => A.locked && /^(Delete|F2|Backspace)$/.test(ev.key) && !/^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || "") && (ev.preventDefault(), ev.stopPropagation()),
+    !0,
+  );
+  function __applyLock() {
+    document.body.classList.toggle("lockedchar", !!A.locked);
+    ee("btnCreate").classList.toggle("hidden", !!A.locked || A.tab !== "char");
+    _updDirty();
+  }
   function Sh() {
+    A.locked && ((A.locked = !1), document.body.classList.remove("lockedchar"), ee("btnCreate").classList.toggle("hidden", A.tab !== "char"));
     let __k = __tvKeepSnap();
     __Sh0();
     __tvKeepRestore(__k);
@@ -26520,6 +26661,7 @@ void main() {
       }),
       (own = new Set(n.keys())),     // packs whose meshes are not listed get every character of theirs
       Qe.list.forEach((t) => {
+        if (t.in_u && ((A.cfg && A.cfg.u_extracted) || []).includes(t.mesh.toLowerCase())) return;      // already extracted: its new .ukx is listed instead
         let i = ia(t),
           m = t.mesh.split(".")[1];
         !i || /^KF_Soldier_Trip$/i.test(i) || t.has_ukx === !1 || own.has(i) || (n.has(i) || n.set(i, []), n.get(i).some((x) => x.toLowerCase() === m.toLowerCase()) || n.get(i).push(m));
@@ -26994,8 +27136,36 @@ void main() {
         }, 400);
       }));
   }
+  // after the extraction: <Name>Mod / <Name>ModSP are made from the new .ukx and the vanilla slots that used the author's package move onto them
+  async function __extractLink(from, pack, mesh) {
+    let r = await Ne("extract_apply", { source_mesh: from.mesh, pack, mesh, name: from.name });
+    if (r.error) return Tt("Cannot link the extracted character", `<div class="e">${Ve(r.error)}</div>`, [{ label: "OK", primary: !0 }]);
+    xt(`=== LINK ${from.name}: ${from.name}Mod + ${from.name}ModSP from ${pack}.ukx ===`);
+    let done = window.__saving("Compiling...");
+    done.show(0, from.name + "Mod");
+    let o = await new Promise((res) => {
+      let tk = setInterval(async () => {
+        let a = await Ne("poll");
+        a.lines.forEach((l) => {
+          let m = /^@@(\d+)\|(.*)$/.exec(l);
+          m ? done.show(m[1], m[2]) : xt(l);
+        });
+        a.running || (clearInterval(tk), res(a));
+      }, 400);
+    });
+    done();
+    await ra();
+    o.ok
+      ? Tt(
+          `${from.name} extracted`,
+          `<div class="small">${Ve(mesh)} is in ${Ve(pack)}.ukx. System\\${Ve(from.name)}Mod.u and ${Ve(from.name)}ModSP.u use it${(r.slots || []).length ? "; " + r.slots.map(Ve).join(", ") + " now use it too" : ""}.</div>`,
+          [{ label: "OK", primary: !0 }],
+        )
+      : o.cancelled || Tt("Compile failed", '<div class="small">See the Log tab for what UCC said.</div>', [{ label: "OK", primary: !0 }]);
+  }
   async function $v() {
-    let n = A.importPack || A.pack,
+    let fromU = A.fromU,
+      n = A.importPack || A.pack,
       e = !!A.importPack,
       t = e
         ? ee("charname")
@@ -27033,13 +27203,16 @@ void main() {
               __queueOf(n).length = 0;
               (__intDone(s),
                 await ra(),
+                fromU ||
                 Tt(
                   `${n} saved`,
                   `<div class="small">${Ve(t)} ${e ? "was added to" : "was saved in"} ${Ve(n)}.ukx${s.internal ? "" : " and " + Ve(i) + ".utx"}.</div>`,
                   [{ label: "OK", primary: !0 }],
                 ),
-                (A.importPack = null, await __keepTv(() => xl(n, t))),
-                s.internal && __tvPackLoad());
+                (A.importPack = null, fromU && ((A.cfg.u_extracted = [...new Set([...(A.cfg.u_extracted || []), fromU.mesh.toLowerCase()])]), Ne("set_setting", "u_extracted", A.cfg.u_extracted), (A.fromU = null))),
+                await __keepTv(() => xl(n, t)),
+                s.internal && __tvPackLoad(),
+                fromU && (await __extractLink(fromU, n, t)));
             });
             let chain = () => {
               let w = __queueOf(n)[0];
@@ -27141,6 +27314,35 @@ void main() {
     (ar(), __markPacks());
   }
   var wh = (n) => __lpRun(() => __wh0(n));
+  // a character whose mesh is inside the author's .u: it is open (view only) behind this question; YES extracts it to a new pack
+  function __askExtract(n, s, i, r) {
+    Tt(
+      `Extract the mesh from ${n.source}?`,
+      `<div>${Ve(n.label)}'s mesh and textures are stored inside ${Ve(n.source)}.</div><div>Extract them into a .ukx and a .utx so the character can be edited?</div><div class="small" style="margin-top:8px">${Ve(n.source)} itself is not changed. If you choose NO, you can only view the character.</div>`,
+      [
+        { label: "NO" },
+        {
+          label: "YES",
+          primary: !0,
+          onClick: async () => {
+            A.fromU = { mesh: n.mesh, name: (n.record || n.label || "Character").replace(/[^A-Za-z0-9_]/g, "_"), source: n.source };
+            A.uPackOf = A.uPackOf || {};
+            let prev = A.uPackOf[n.mesh.toLowerCase()],
+              taken = new Set(_l().order.map((x) => x.toLowerCase())),
+              base = (n.record || n.label || "Character").replace(/[^A-Za-z0-9_]/g, "_") + "_A",
+              name = base;
+            if (prev && (A.newPacks || []).includes(prev)) name = prev;      // opened before and not saved: the same new package, not another one
+            else for (let k = 2; taken.has(name.toLowerCase()); k++) name = base + k;
+            A.uPackOf[n.mesh.toLowerCase()] = name;
+            ((A.entry = null), (A.importPack = name), A.newPacks && A.newPacks.includes(name) ? 0 : (A.newPacks = [...(A.newPacks || []), name]));      // listed as a new package until a character is saved into it
+            xt(`${n.label}: its mesh is inside ${n.source}, opened as a new character for the new package ${name}. Saving makes ${name}.ukx; ${n.source} is not changed.`);
+
+            (await bh(s, { name: i.name, bio: i.bio, scale: i.scale, game: r })) && (__applyLock(), A.fromU && A.importPack && $v());
+          },
+        },
+      ],
+    );
+  }
   async function __wh0(n) {
     let e = A.entry,
       ep = A.emptyPack,
@@ -27176,10 +27378,13 @@ void main() {
     let r = __preGet(A.pre.tex, n.mesh + "|" + s) || (await Ne("character_textures", n, s));
     __lp(35);
     setTimeout(() => __preloadPack(ia(n)), 600);
+    A.fromU = null;
     (await bh(s, { name: i.name, bio: i.bio, scale: i.scale, game: r })) &&
       (xt(`Opened ${n.label} from the game folder (${n.source})`),
       Ne("set_setting", "last", { kind: "game", mesh: n.mesh, body: n.body || "", label: n.label }),
       ha(i.name),
+      (n.in_u && (A.locked = !0), __applyLock()),
+      n.in_u && __askExtract(n, s, i, r),
       r.problems &&
         r.problems.length &&
         (r.problems.forEach((o) => xt("! " + o)),
@@ -27532,18 +27737,21 @@ void main() {
     let sel = A.tvSel,
       used = __tvUsed(),
       full = new Set(M.items.map((p) => ((l) => l.pkg + "/" + l.grp)(__texLoc(p)))),
-      tree = "";
+      tree = "",
+      // not saved yet: the package of a new pack, and the folder of a character that is not saved (yellow, like the rest)
+      newPkg = (p) => !!A.importPack && p === M.own.pkg && (A.newPacks || []).includes(A.importPack),
+      newGrp = (p, g) => !!A.importPack && p === M.own.pkg && g === M.own.grp;
     M.order.forEach((p) => {
       let shut = (A.tvShut || {})[p];
-      tree += `<div class="tn pkg${sel.pkg === p && !sel.grp ? " sel" : ""}" data-pkg="${Ve(p)}" data-grp=""><span class="tri" data-pkg="${Ve(p)}">${shut ? "&#9654;" : "&#9660;"}</span>${Ve(p)}</div>`;
+      tree += `<div class="tn pkg${newPkg(p) ? " mod" : ""}${sel.pkg === p && !sel.grp ? " sel" : ""}" data-pkg="${Ve(p)}" data-grp=""><span class="tri" data-pkg="${Ve(p)}">${shut ? "&#9654;" : "&#9660;"}</span>${Ve(p)}</div>`;
       !shut &&
         [...M.pk.get(p)]
         .sort((a, b) => ((A.tvEdit && A.tvEdit.isNew && A.tvEdit.pkg === p) ? (b === A.tvEdit.grp) - (a === A.tvEdit.grp) : 0) || a.toLowerCase().localeCompare(b.toLowerCase()))
-        .forEach((g) => (tree += `<div class="tn grp${full.has(p + "/" + g) ? "" : " empty"}${sel.pkg === p && sel.grp === g ? " sel" : ""}" data-pkg="${Ve(p)}" data-grp="${Ve(g)}">${A.tvEdit && A.tvEdit.pkg === p && A.tvEdit.grp === g ? `<input class="tvedit" value="${Ve(A.tvEdit.text)}" spellcheck="false">` : Ve(g)}</div>`));
+        .forEach((g) => (tree += `<div class="tn grp${newGrp(p, g) ? " mod" : ""}${full.has(p + "/" + g) ? "" : " empty"}${sel.pkg === p && sel.grp === g ? " sel" : ""}" data-pkg="${Ve(p)}" data-grp="${Ve(g)}">${A.tvEdit && A.tvEdit.pkg === p && A.tvEdit.grp === g ? `<input class="tvedit" value="${Ve(A.tvEdit.text)}" spellcheck="false">` : Ve(g)}</div>`));
     });
     let tiles = "";
     !sel.grp &&
-      [...M.pk.get(sel.pkg)].sort().forEach((g) => (tiles += `<div class="tfold${full.has(sel.pkg + "/" + g) ? "" : " empty"}" data-pkg="${Ve(sel.pkg)}" data-grp="${Ve(g)}"><div class="fic"></div><div class="tnm">${Ve(g)}</div></div>`));
+      [...M.pk.get(sel.pkg)].sort().forEach((g) => (tiles += `<div class="tfold${newGrp(sel.pkg, g) ? " mod" : ""}${full.has(sel.pkg + "/" + g) ? "" : " empty"}" data-pkg="${Ve(sel.pkg)}" data-grp="${Ve(g)}"><div class="fic"></div><div class="tnm">${Ve(g)}</div></div>`));
     M.items
       .filter((p) => {
         let l = __texLoc(p);
@@ -28845,10 +29053,18 @@ void main() {
         shown = !0;
         Tt(title || "Saving...", "", [{ label: "CANCEL", primary: !0, keepOpen: !0, onClick: () => { Ne("cancel"); } }]);
       }, 1000);
-    return () => {
+    let closer = () => {
       clearTimeout(timer);
-      shown && ee("kdTitle").textContent === (title || "Saving...") && Eh();
+      shown && (ee("kdTitle").textContent === (title || "Saving...") || /^Compiling\.\.\./.test(ee("kdTitle").textContent)) && Eh();
     };
+    // while a compile runs the box says "Compiling... 40%" and which file is being written (the Cancel button stays)
+    closer.show = (p, t) => {
+      clearTimeout(timer);
+      shown || ((shown = !0), Tt(title || "Saving...", "", [{ label: "CANCEL", primary: !0, keepOpen: !0, onClick: () => { Ne("cancel"); } }]));
+      ee("kdTitle").textContent = `Compiling... ${p}%`;
+      ee("kdBody").innerHTML = `<div>${Ve(t)}</div>`;
+    };
+    return closer;
   };
   async function Yv() {
     let n = await Ne("choose_kf_dir");
@@ -29161,8 +29377,9 @@ void main() {
       ["p3d", "pslots", "pright"].forEach((e) => ee(e).classList.toggle("hidden", n !== "char")),
       ee("logView").classList.toggle("hidden", n !== "log"),
       ee("voiceView").classList.toggle("hidden", n !== "voice"),
-      ee("btnCreate").classList.toggle("hidden", n !== "char"),
+      ee("btnCreate").classList.toggle("hidden", n !== "char" || !!A.locked),
       ee("btnDelChar").classList.toggle("hidden", n !== "char"),
+      ee("listBtns").classList.toggle("hidden", n !== "compile"),
       Xf(),
       ee("btnVoicepack").classList.toggle("hidden", n !== "voice"),
       ee("officialNote").classList.toggle("hidden", !(n === "voice" && E.official)),
@@ -29178,6 +29395,8 @@ void main() {
   ee("btnChange") && (ee("btnChange").onclick = fs);
   ee("tabVoice").onclick = () => or("voice");
   ee("tabCompile").onclick = () => or("compile");
+  ee("btnListSave").onclick = () => __saveList();
+  ee("btnListReset").onclick = () => __resetList();
   var sl = new Map();
   function Kf() {
     let n = new Set();
@@ -29229,6 +29448,14 @@ void main() {
   ee("portraitNone").onclick = () => na("portrait");
   ls.domElement.onclick = () => na("portrait");
   ee("btnCreate").onclick = __saveEntry;
+  [...document.querySelectorAll("#tabChar, #tabVoice, #tabCompile, #tabLog")].forEach((b) => {
+    b.addEventListener("mousedown", (ev) => {
+      if (ev.button === 0) return;
+      b.classList.add("rc"), ev.preventDefault();               // right / middle click: nothing happens, not even the pressed look
+      addEventListener("mouseup", () => b.classList.remove("rc"), { once: !0 });
+    });
+    b.addEventListener("contextmenu", (ev) => ev.preventDefault());
+  });
   ee("tabChar").onclick = () => or("char");
   ee("tabLog").onclick = () => or("log");
   ee("btnKfDir").onclick = jv;
@@ -29292,6 +29519,7 @@ void main() {
         se.lastBox !== se.box.clientWidth + "x" + se.box.clientHeight && Mh(),
         se.renderer.render(se.scene, se.camera)));
   }
+  const APP_VERSION = "0.2";      // the release number shown in the Log
   (async () => (
     ml(),
     np(),
@@ -29313,11 +29541,12 @@ void main() {
       popMenuAt: Bv,
     }),
     tu({ api: Ne, state: A, log: xt, kfDialog: Tt, closeDialog: Eh, esc: Ve, b64ToBuf: Rn, ddsToTexture: xh, makeThumb: Gn, popMenuAt: Bv }),
-    xt(`KF1CharacterModTool  \xB7  KF folder: ${A.cfg.kf_ok ? A.cfg.kf_dir : "not found"}`),
+    xt(`KF1CharacterModTool ${APP_VERSION}  \xB7  KF folder: ${A.cfg.kf_ok ? A.cfg.kf_dir : "not found"}`),
     A.cfg.kf_ok ? await fs(!0) : yl(),      // nothing is opened at launch: the character menu stays hidden (the list still loads)
     __gridRows(),
     (window.__kfReady = !0),
-    A.cfg.kf_ok && setTimeout(() => Nl().catch(() => {}), 600),          // the Character tab's portraits load now, not when it opens
+    A.cfg.kf_ok && setTimeout(() => Nl().catch(() => {}), 600),
+    A.cfg.kf_ok && setTimeout(() => __fpIcons().catch(() => {}), 3000),          // the perk icons: built quietly once the app is up          // the Character tab's portraits load now, not when it opens
     setTimeout(async () => {
       try {
         let t = await Ne("startup_timing");
