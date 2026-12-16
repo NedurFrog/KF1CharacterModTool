@@ -1,5 +1,7 @@
 <img width="1280" height="720" alt="KF1CMTThumbnail" src="https://github.com/user-attachments/assets/c3d1a5f7-bca0-4ae2-8da6-52e6949b46eb" />
-[Video of feature demonstration](https://www.youtube.com/watch?v=8uAix5lq8XM)
+
+Feature demonstration :
+https://www.youtube.com/watch?v=8uAix5lq8XM&list=PLeIJ5b8iD2ao&index=1
 
 # KF1CMT - Killing Floor 1 Character Mod Tool
 
