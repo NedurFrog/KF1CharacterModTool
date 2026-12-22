@@ -79,13 +79,28 @@ def read_uax(path):
 
 def sound_bytes(uax, name):
     """The .wav bytes stored in a Sound object."""
+    return sounds_bytes(uax, [name])[name]
+
+
+def sounds_bytes(uax, wanted):
+    """{name: .wav bytes} of several Sound objects, the package read only once."""
     names, imps, exps = _tables(uax)
-    hit = next((e for e in exps if e[0] == "Sound" and e[1].lower() == name.lower()), None)
-    if not hit:
-        raise FileNotFoundError("%s is not in %s" % (name, os.path.basename(uax)))
+    hits = {}
+    for e in exps:
+        if e[0] == "Sound":
+            hits.setdefault(e[1].lower(), e)
+    out = {}
     with open(uax, "rb") as fh:
-        fh.seek(hit[3])
-        b = fh.read(hit[2])
+        for name in wanted:
+            hit = hits.get(name.lower())
+            if not hit:
+                raise FileNotFoundError("%s is not in %s" % (name, os.path.basename(uax)))
+            fh.seek(hit[3])
+            out[name] = _wav_of(fh.read(hit[2]), names)
+    return out
+
+
+def _wav_of(b, names):
     r = _Reader(b, _skip_props(b, 0, names))
     r.ci()                    # FileType ('WAV')
     r.p += 4                  # Likelihood
@@ -217,7 +232,9 @@ def build_voicepack(name, groups, read_bytes, display_name, log=print, fname=Non
     # objects: {group as shown: [object name, sub-package]} - keeps a loaded .uax's own group names
     # and packages, so the mod classes that reference them keep working
     objects = objects or {}
-    by_path, by_hash, sounds, taken, skipped = {}, {}, [], set(), []
+    by_path, by_hash, sounds, skipped = {}, {}, [], []
+    # a sound must not be called like a sound group: two objects of one name in the package, and UCC stops with "bad cast"
+    taken = {((objects.get(g) or [g])[0]).lower() for g in groups}
     members = {}
     for g in groups:
         members[g] = []
@@ -329,20 +346,36 @@ def _ci(v):
     return bytes(out)
 
 
+_SLOTS_IN = {}      # path of a .u -> (its stamp, {sound package: {group object: template group}})
+
+
 def slot_map(kf_dir, uax_name):
     """{group object name in the .uax: template group name}, read from the installed mod(s) whose
     voice pack / sound group classes use that .uax (any System\\*.u but Killing Floor's own). Empty if none found."""
     import kf_gamedata
-    pkg = os.path.splitext(uax_name)[0]
-    system = os.path.join(kf_dir, "System")
+    pkg = os.path.splitext(uax_name)[0].lower()
     found = {}
-    if not os.path.isdir(system):
+    if not os.path.isdir(os.path.join(kf_dir, "System")):
         return found
     for path in kf_gamedata.custom_packages(kf_dir).values():
-        b = open(path, "rb").read()
-        if pkg.encode("latin-1").lower() not in b.lower():
-            continue
+        for obj, slot in _slots_in(path).get(pkg, {}).items():
+            found.setdefault(obj, slot)
+    return found
+
+
+def _slots_in(path):
+    """What one compiled package says about every sound package it uses (read once per version of the file)."""
+    st = os.stat(path)
+    stamp = (st.st_mtime_ns, st.st_size)
+    if _SLOTS_IN.get(path, (None,))[0] == stamp:
+        return _SLOTS_IN[path][1]
+    found = {}
+    try:
         names, imps, exps = _tables(path)
+    except Exception:  # noqa: BLE001
+        names = []                                       # a package that can't be read says nothing
+    if any(p in names for p in SLOTS):
+        b = open(path, "rb").read()
 
         def top(i):
             while imps[i][1] < 0:
@@ -412,9 +445,10 @@ def slot_map(kf_dir, uax_name):
                         for v in vals:
                             if v >= 0 or -v - 1 >= len(imps):
                                 continue
-                            if imps[-v - 1][0] in ("SoundGroup", "Sound") and top(-v - 1).lower() == pkg.lower():
+                            if imps[-v - 1][0] in ("SoundGroup", "Sound"):
                                 slot = slots if isinstance(slots, str) else (slots[idx] if idx < len(slots) else None)
                                 if slot:
-                                    found.setdefault(imps[-v - 1][2], slot)
+                                    found.setdefault(top(-v - 1).lower(), {}).setdefault(imps[-v - 1][2], slot)
                 k = b.find(pat, k + 1)
+    _SLOTS_IN[path] = (stamp, found)
     return found

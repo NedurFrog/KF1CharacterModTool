@@ -306,6 +306,14 @@ def ucc_build(lines, log, extra=None):
     (..\\CharModBuild\\<name> from System) for the script to load."""
     kf = cm.KF_DIR
     system = os.path.join(kf, "System")
+    import kf_journal
+    ini = os.path.join(system, "KillingFloor.ini")
+    built = os.path.join(system, BUILD_PKG + ".u")
+    with kf_journal.note(kf, remove=[os.path.join(kf, BUILD_PKG), built], copy=[ini], pkgs=[BUILD_PKG]):
+        return _ucc_build(kf, system, lines, log, extra)
+
+
+def _ucc_build(kf, system, lines, log, extra):
     src = os.path.join(kf, BUILD_PKG, "Classes")
     os.makedirs(src, exist_ok=True)
     for name, path in (extra or {}).items():
@@ -365,6 +373,15 @@ def ucc_build(lines, log, extra=None):
     return built
 
 
+def ukx_of(job):
+    """The .ukx a character is saved into: <Name>_A, or the file it already lives in (a renamed pack)."""
+    pkg = job.get("ukx_pkg") or ""
+    if re.match(r"^[A-Za-z0-9_]+$", pkg) and pkg.lower() not in cm.STOCK_PACKAGES and \
+            os.path.isfile(os.path.join(cm.KF_DIR, "Animations", pkg + ".ukx")):
+        return pkg
+    return job["name"] + "_A"
+
+
 def build_mesh(job, refs, log):
     name = job["name"]
     kf = cm.KF_DIR
@@ -384,7 +401,7 @@ def build_mesh(job, refs, log):
     for i, (_, obj) in enumerate(refs):
         lines.append("#exec MESHMAP SETTEXTURE MESHMAP=%s NUM=%d TEXTURE=%s" % (name, i, settexture_ref(obj)))
     built = ucc_build(lines, log)
-    out = os.path.join(kf, "Animations", name + "_A.ukx")
+    out = os.path.join(kf, "Animations", ukx_of(job) + ".ukx")
     _backup(out, log)
     tmp = out + ".tmp"
     try:
@@ -478,6 +495,14 @@ def _mesh_matches(ukx, name, refs):
         return False
 
 
+def _psk_newer(psk, ukx):
+    """True when the .psk was exported again after the .ukx was built from it (same path, new mesh)."""
+    try:
+        return not kf_vfs.is_virtual(psk) and os.path.getmtime(psk) > os.path.getmtime(ukx)
+    except OSError:
+        return False
+
+
 def create_character(job, log=print):
     errors, warnings = check(job)
     if errors:
@@ -485,8 +510,9 @@ def create_character(job, log=print):
     for w in warnings:
         log("  ! " + w)
     name = job["name"]
-    targets = [os.path.join(cm.KF_DIR, "Textures", name + "_T.utx"), os.path.join(cm.KF_DIR, "Animations", name + "_A.ukx")]
+    targets = [os.path.join(cm.KF_DIR, "Textures", name + "_T.utx"), os.path.join(cm.KF_DIR, "Animations", ukx_of(job) + ".ukx")]
     before = {p: (open(p, "rb").read() if os.path.isfile(p) else None) for p in targets}
+    times = {p: os.path.getmtime(p) for p in targets if os.path.isfile(p)}
     try:
         cm.check_cancel()
         skip = job.get("skip") or {}                   # what the window found unchanged since the last save
@@ -494,8 +520,9 @@ def create_character(job, log=print):
         refs = build_textures(job, log, write=not (skip.get("utx") and os.path.isfile(targets[0])))
         cm.check_cancel()
         log("[2/3] Mesh")
-        if skip.get("ukx") and os.path.isfile(targets[1]) and _mesh_matches(targets[1], name, refs):
-            log("  model unchanged - %s_A.ukx kept as it is" % name)
+        if (skip.get("ukx") and os.path.isfile(targets[1]) and _mesh_matches(targets[1], name, refs)
+                and not _psk_newer(job["psk"], targets[1])):
+            log("  model unchanged - %s.ukx kept as it is" % ukx_of(job))
         else:
             with kf_vfs.materialize(job["psk"], ".psk") as psk_file:      # UCC needs a real .psk file
                 build_mesh(dict(job, psk=psk_file), refs, log)
@@ -512,6 +539,7 @@ def create_character(job, log=print):
                 else:
                     with open(p, "wb") as fh:
                         fh.write(old)
+                    os.utime(p, (times[p], times[p]))      # still "older than the .psk": the next save builds it again
                 if os.path.isfile(p + ".bak"):
                     os.remove(p + ".bak")
             except OSError as oe:

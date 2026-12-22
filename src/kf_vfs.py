@@ -124,7 +124,26 @@ def clear_override(prefix=None):
         _cur.pop(p, None)
 
 
+_texovr = {}                     # "kfgame:Pkg.Tex" -> .dds bytes that replace a saved texture until it is written (Reimport)
+
+
+def override_texture(path, data):
+    _texovr[path] = data
+
+
+def drop_overrides(package):
+    """The package was saved: its new pictures are in the file now."""
+    for path in [p for p in _texovr if p.lower().startswith((GAME + package + ".").lower())]:
+        del _texovr[path]
+
+
+def texture_overrides():
+    return list(_texovr)
+
+
 def read_bytes(path):
+    if path in _texovr:
+        return _texovr[path]
     if path in _ovr:
         return _ovr[path]
     if not is_virtual(path):

@@ -146,6 +146,19 @@ def list_characters(kf_dir):
     return copy.deepcopy(_LC_MEM[key])
 
 
+def package_records(path):
+    """The Server Perks character records (PlayerRecordClass) of one compiled package."""
+    text = open(path, "rb").read().decode("latin-1")
+    pkg, out = os.path.splitext(os.path.basename(path))[0], []
+    for m in re.finditer(r"class\s+(\w+)\s+extends\s+PlayerRecordClass\s*;", text):
+        nxt = text.find("class ", m.end())
+        rec = _parse_record(text[m.start(): nxt if nxt > 0 else len(text)], pkg)
+        rec["record"] = m.group(1)
+        rec["source"] = os.path.basename(path)
+        out.append(rec)
+    return out
+
+
 def _list_characters_raw(kf_dir):
     system = os.path.join(kf_dir, "System")
     if not os.path.isdir(system):
@@ -170,12 +183,7 @@ def _list_characters_raw(kf_dir):
 
     # server-side records (PlayerRecordClass) in custom .u files
     for pkg, path in small.items():
-        text = open(path, "rb").read().decode("latin-1")
-        for m in re.finditer(r"class\s+(\w+)\s+extends\s+PlayerRecordClass\s*;", text):
-            nxt = text.find("class ", m.end())
-            rec = _parse_record(text[m.start(): nxt if nxt > 0 else len(text)], os.path.splitext(os.path.basename(path))[0])
-            rec["record"] = m.group(1)
-            rec["source"] = os.path.basename(path)
+        for rec in package_records(path):
             add(rec)
     # client-side: .upl lines whose species lives in a custom .u
     for f in os.listdir(system):

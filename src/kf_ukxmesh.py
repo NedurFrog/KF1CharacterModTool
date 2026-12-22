@@ -72,6 +72,19 @@ def export_paths(path, classes=None, keep_case=False):
     return out
 
 
+def import_paths(imps):
+    """The full path of every import, as a list of name parts (['GFLCharacterPack01_T', 'HK416', 'HK416_Face_Shader'])."""
+    out = []
+    for _c, outer, name in imps:
+        parts, guard = [name], 0
+        while outer < 0 and guard < 32:
+            _c2, outer, n = imps[-outer - 1]
+            parts.append(n)
+            guard += 1
+        out.append(parts[::-1])
+    return out
+
+
 def _find_chain(seg, base, start):
     """Offset of the lazy Points array. Every lazy array starts with an int32 that points just past
     its own data, so only offsets whose int32 lands inside the object are candidates."""
@@ -323,8 +336,10 @@ def read_mesh(ukx_path, mesh_name, bones_only=False):
             continue
     if not bones:
         raise UkxMeshError("couldn't find the skeleton in %s" % mesh_name)
+    mat_names = [textures[t] if 0 <= t < len(textures) and textures[t] else "Material%d" % k
+                 for k, t in enumerate(mats or range(len(textures)))]
     if bones_only:                                # quick: the geometry is the slow part
-        return {"bones": bones, "scale": scale}
+        return {"bones": bones, "materials": mat_names, "scale": scale, "origin": origin, "rot": rot}
 
     # --- raw import data: lazy Points -> Wedges -> Triangles -> Influences chain ---
     p = _find_chain(seg, base, after_header)
@@ -343,8 +358,6 @@ def read_mesh(ukx_path, mesh_name, bones_only=False):
         if not lod:
             raise UkxMeshError("%s keeps only the game's render data, not its import data, so it can't be shown or imported again from the .ukx" % mesh_name)
         points, wedges, tris, infl = lod
-    mat_names = [textures[t] if 0 <= t < len(textures) and textures[t] else "Material%d" % k
-                 for k, t in enumerate(mats or range(len(textures)))]
     return {"points": points, "wedges": wedges, "tris": tris, "influences": infl,
             "bones": bones, "materials": mat_names, "scale": scale, "origin": origin, "rot": rot}
 

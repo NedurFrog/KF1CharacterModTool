@@ -19,6 +19,7 @@ import subprocess
 
 import kf_charmod as cm
 import kf_guid
+import kf_journal
 import kf_paths
 import kf_voice
 from kf_ukxmesh import package_index, read_mesh, export_paths
@@ -136,7 +137,7 @@ def list_meshes(kf_dir):
 def mesh_skins(kf_dir, ukx, mesh):
     """Full material paths of the mesh's slots, in slot order (Skins[0] = body, [1] = face)."""
     path = os.path.join(kf_dir, "Animations", ukx)
-    mats = read_mesh(path, mesh)["materials"]
+    mats = read_mesh(path, mesh, bones_only=True)["materials"]
     paths = _paths(path)
     out = []
     for m in mats:
@@ -158,6 +159,37 @@ def find_texture(kf_dir, pkg_file, words, folder="Textures", group=None):
                 return full
             first = first or full
     return first
+
+
+def live_ref(kf_dir, ref):
+    """`ref` when its package really holds it; the object's new path when it only moved to another group of the same
+    package (Rem_T.Rem.Rem_Body_Shader -> Rem_T.Rem_Body_Shader); None when it is gone."""
+    if not ref or "." not in ref:
+        return None
+    pkg, rest = ref.split(".", 1)
+    for folder, ext in (("Textures", ".utx"), ("Animations", ".ukx"), ("System", ".u")):
+        path = os.path.join(kf_dir, folder, pkg + ext)
+        if not os.path.isfile(path):
+            continue
+        try:
+            have = {p.lower(): p for p in export_paths(path, MATERIALS, keep_case=True)}
+        except Exception:  # noqa: BLE001
+            return ref                       # unreadable: UCC decides
+        if rest.lower() in have:
+            return ref
+        leaf = rest.split(".")[-1].lower()
+        same = [p for low, p in have.items() if low.split(".")[-1] == leaf]
+        return "%s.%s" % (pkg, same[0]) if len(same) == 1 else None
+    return None
+
+
+def heal_refs(kf_dir, text):
+    """Class text read back from a compiled .u: a material that moved to another group of its texture package since then
+    is named where it is now, so that one outdated character can't stop the whole package from compiling."""
+    def fix(m):
+        ref = m.group(2)
+        return m.group(0) if is_official_utx(ref.split(".")[0]) else "%s'%s'" % (m.group(1), live_ref(kf_dir, ref) or ref)
+    return re.sub(r"\b(Material|%s)'([\w.]+)'" % "|".join(sorted(MATERIALS)), fix, text)
 
 
 def voice_path(kf_dir, name):
@@ -796,7 +828,8 @@ def _default_props(b, names, imps, exps, d, pkg):
     # (a local variable such as PRE: never a default value) - drop them from the front
     objnames = {n.lower() for _c, _o, n in imps} | {e[2].lower() for e in exps}
     objnames.add(pkg.lower())
-    junk = lambda e: (e[0].lower() in objnames or e[2] == '""' or ".ScriptText'" in e[2] or re.fullmatch(r"-?[\d.e+-]+|True|False", e[2])
+    # or a bare name (Lighting=Karma, ConfigName=Engine)
+    junk = lambda e: (e[0].lower() in objnames or re.fullmatch(r"[A-Za-z_]\w*", e[2]) or e[2] == '""' or ".ScriptText'" in e[2] or re.fullmatch(r"-?[\d.e+-]+|True|False", e[2])
                       or e[2].startswith("Object'") or (e[2].startswith('"') and re.search(r"[^\x20-\x7e\t]", e[2])))
 
     def stripped(c):
@@ -893,20 +926,28 @@ class scratch_sources:
     def __init__(self, kf_dir, pkgs, log=None):
         self.kf, self.log = kf_dir, log
         self.new, self.kept = [], []
-        for p in pkgs:
-            root, bak = os.path.join(kf_dir, p), os.path.join(kf_dir, p + "_bak")
+        for p in dict.fromkeys(pkgs):
+            root, bak, n = os.path.join(kf_dir, p), os.path.join(kf_dir, p + "_bak"), 2
             if os.path.isdir(root):
-                if not os.path.isdir(bak):
-                    self.kept.append((root, bak))      # write_sources makes <Pkg>_bak from it
+                while os.path.exists(bak):             # an older _bak is the modder's too: it stays as it is
+                    bak = os.path.join(kf_dir, "%s_bak%d" % (p, n)); n += 1
+                shutil.copytree(root, bak)             # saved once, before anything is rewritten
+                self.kept.append((root, bak))
             else:
                 self.new.append(root)
-                if not os.path.isdir(bak):
-                    self.new.append(bak)
 
     def __enter__(self):
+        self.note = kf_journal.note(self.kf, remove=self.new, move=[(b, r) for r, b in self.kept])
+        self.note.__enter__()
         return self
 
     def __exit__(self, *exc):
+        try:
+            return self._put_back()
+        finally:
+            self.note.__exit__(*exc)
+
+    def _put_back(self):
         for root, bak in self.kept:
             if os.path.isdir(bak):                     # the original, saved before the sources were rewritten
                 shutil.rmtree(root, ignore_errors=True)
@@ -983,7 +1024,7 @@ def restore_sources(kf_dir, share, log):
         os.makedirs(d, exist_ok=True)
         for f, t in todo.items():
             with open(os.path.join(d, f), "w", encoding="latin-1", newline="") as fh:
-                fh.write(t)
+                fh.write(heal_refs(kf_dir, t))
         done.append("%s\\Classes: %s" % (pkg, ", ".join(sorted(todo))))
     for l in done:
         log("  sources read back from the compiled .u - " + l)
@@ -991,7 +1032,7 @@ def restore_sources(kf_dir, share, log):
 
 
 def write_sources(kf_dir, job, log):
-    """Writes <KF>\\<Pkg>\\Classes fresh (an older folder is moved to <Pkg>_bak first).
+    """Writes <KF>\\<Pkg>\\Classes fresh. Always called inside scratch_sources, which saves and restores an older folder.
     With job["package"] (a package several characters share) only this character's files are replaced."""
     name = job["name"]
     share = job.get("package")
@@ -1000,20 +1041,10 @@ def write_sources(kf_dir, job, log):
     root = os.path.join(kf_dir, pkg)
     cls_dir = os.path.join(root, "Classes")
     if share:
-        if os.path.isdir(root):
-            bak = root + "_bak"
-            if os.path.isdir(bak):
-                shutil.rmtree(bak)
-            shutil.copytree(root, bak)
-            log("  %s source copied to %s_bak" % (pkg, pkg))
         os.makedirs(cls_dir, exist_ok=True)
     else:
         if os.path.isdir(root):
-            bak = root + "_bak"
-            if os.path.isdir(bak):
-                shutil.rmtree(bak)
-            shutil.move(root, bak)
-            log("  old %s source moved to %s_bak" % (pkg, pkg))
+            shutil.rmtree(root)
         os.makedirs(cls_dir)
     if share and not sp:                    # the pack's own client-side record of this character: the record now lives in
         old = os.path.join(cls_dir, name + ".uc")           # the Server Perks package, a second one would list it twice
@@ -1043,67 +1074,9 @@ def write_sources(kf_dir, job, log):
 # compile
 # ----------------------------------------------------------------------------
 def compile_package(kf_dir, pkg, log):
-    """UCC make for one package. EditPackages gets it only while UCC runs; the ini is restored
-    byte for byte afterwards, whatever happens."""
-    system = os.path.join(kf_dir, "System")
-    ini = os.path.join(system, "KillingFloor.ini")
-    raw = open(ini, "rb").read()
-    enc = "utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig" if raw[:3] == b"\xef\xbb\xbf" else "latin-1"
-    text = raw.decode(enc)
-    nl = "\r\n" if "\r\n" in text else "\n"
-    lines = text.split(nl)
-    sec = next((i for i, l in enumerate(lines) if l.strip().lower() == "[editor.editorengine]"), None)
-    if sec is None:
-        raise RuntimeError("[Editor.EditorEngine] not found in KillingFloor.ini")
-    last, present = sec, set()
-    for i in range(sec + 1, len(lines)):
-        if lines[i].startswith("["):
-            break
-        if lines[i].lower().startswith("editpackages="):
-            last = i
-            present.add(lines[i].split("=", 1)[1].strip().lower())
-    new_lines = lines[:last + 1] + ([] if pkg.lower() in present else ["EditPackages=" + pkg]) + lines[last + 1:]
-    kept = []
-    for l in new_lines:                      # entries whose package is gone would stop UCC early
-        if l.lower().startswith("editpackages="):
-            p = l.split("=", 1)[1].strip()
-            if (p.lower() != pkg.lower() and p.lower() not in cm.STOCK_PACKAGES
-                    and not os.path.exists(os.path.join(system, p + ".u"))
-                    and not os.path.isdir(os.path.join(kf_dir, p, "Classes"))):
-                log("  (leaving out stale EditPackages=%s for this compile)" % p)
-                continue
-        kept.append(l)
-    u = os.path.join(system, pkg + ".u")
-    ucc = cm.ucc_command(system)             # no UCC.exe: stop now, before anything is touched
-    if os.path.exists(u):
-        shutil.copy2(u, u + ".bak")
-        os.chmod(u, 0o666)                   # Windows refuses to delete read-only files
-        os.remove(u)                         # ucc make skips packages whose .u exists
-    try:
-        with open(ini, "wb") as fh:
-            fh.write(nl.join(kept).encode(enc))
-        log("  running UCC make ...")
-        out = cm.run_ucc(ucc, system)
-    except BaseException:
-        if os.path.exists(u + ".bak"):       # stopped or failed: the old package comes back
-            shutil.copy(u + ".bak", u); os.remove(u + ".bak")
-        raise
-    finally:
-        cm.purge_steam_appid()
-        with open(ini, "wb") as fh:
-            fh.write(_ini_without(raw, enc, [pkg]))          # EditPackages back as it was, without a line a past compile left
-        log("  KillingFloor.ini restored")
-    for l in out.splitlines():
-        if re.search(r"error|warning|success|compil", l, re.I):
-            log("    " + l.strip())
-    if not os.path.exists(u):
-        if os.path.exists(u + ".bak"):
-            shutil.copy(u + ".bak", u)
-        raise RuntimeError("%s.u was not created - see the Log / System\\UCC.log" % pkg)
-    if os.path.exists(u + ".bak"):
-        os.remove(u + ".bak")
-    log("  wrote %s (%d bytes)" % (u, os.path.getsize(u)))
-    return u
+    """UCC make for one package; returns its .u."""
+    compile_packages(kf_dir, [pkg], log)
+    return os.path.join(kf_dir, "System", pkg + ".u")
 
 
 def run(kf_dir, job, log):
@@ -1134,6 +1107,44 @@ def base_name(entry):
     m = re.match(r"^(.+?)Mod(SP)?$", pkg)
     # a character of someone else's pack: its record's own name (Aya), not a name made from its mesh path
     return m.group(1) if m else re.sub(r"[^A-Za-z0-9_]", "_", entry.get("record") or entry.get("name") or entry.get("label") or "Character")
+
+
+def member_names(kf_dir, share, entries, removed=()):
+    """(names of `entries`, names of `removed`) inside the collection <share>. A character that is already in it keeps the
+    name it has there; a new one gets its package's name, or its own label when that is taken (Carlotta / BCarlotta)."""
+    import kf_gamedata
+    recs = []
+    for pkg in (share + "SP", share):
+        u = _u_path(kf_dir, pkg)
+        if u:
+            recs = kf_gamedata.package_records(u)
+            if recs:
+                break
+    low = lambda v: (v or "").lower()
+    everyone, out, used = list(entries) + list(removed), {}, set()
+    for exact in (True, False):              # the same mesh and skin first, then the only record left with that mesh
+        for i, e in enumerate(everyone):
+            if i in out:
+                continue
+            hits = [r for r in recs if low(r["record"]) not in used and low(r.get("mesh")) == low(e.get("mesh"))
+                    and (not exact or low(r.get("body")) == low(e.get("body")))]
+            if len(hits) == 1:
+                out[i] = hits[0]["record"]
+                used.add(low(out[i]))
+    n = len(entries)
+    used = {low(out[i]) for i in out if i < n}
+    clean = lambda v: re.sub(r"[^A-Za-z0-9_]", "_", v or "")
+    for i, e in enumerate(everyone):
+        if i in out:
+            continue
+        base = base_name(e)
+        if i < n:
+            tries = [base, clean(e.get("record")), clean(e.get("label"))] + ["%s%d" % (base, k) for k in range(2, len(everyone) + 3)]
+            base = next(x for x in tries if x and low(x) not in used)
+            used.add(low(base))
+        out[i] = base
+    names = [out[i] for i in range(len(everyone))]
+    return names[:n], names[n:]
 
 
 def package_species(kf_dir, pkg):
@@ -1276,22 +1287,27 @@ def compile_packages(kf_dir, pkgs, log):
                 continue
         kept.append(l)
     ucc = cm.ucc_command(system)             # no UCC.exe: stop now, before anything is touched
-    backups = {}
-    for p in pkgs:
-        u = os.path.join(system, p + ".u")
+    files = [os.path.join(system, p + ".u") for p in pkgs]
+    with kf_journal.note(kf_dir, copy=files + [ini], pkgs=pkgs) as note:
+        _compile_packages(system, ini, raw, enc, nl.join(kept).encode(enc), ucc, pkgs, files, note, log)
+
+
+def _compile_packages(system, ini, raw, enc, busy_ini, ucc, pkgs, files, note, log):
+    def old_ones_back():                     # all or nothing: an old and a new package of one compile don't go together
+        for saved, p in note.data["copy"]:
+            if p != ini:
+                kf_journal._put_back(saved, p)
+    for u in files:
         if os.path.exists(u):
-            backups[u] = open(u, "rb").read()
             os.chmod(u, 0o666)
             os.remove(u)                     # ucc make skips packages whose .u exists
     try:
         with open(ini, "wb") as fh:
-            fh.write(nl.join(kept).encode(enc))
+            fh.write(busy_ini)
         log("  running UCC make ...")
         out = cm.run_ucc(ucc, system)
     except BaseException:
-        for bu, data in backups.items():       # stopped or failed: the old packages come back
-            if not os.path.exists(bu):
-                open(bu, "wb").write(data)
+        old_ones_back()
         raise
     finally:
         cm.purge_steam_appid()
@@ -1303,9 +1319,7 @@ def compile_packages(kf_dir, pkgs, log):
             log("    " + l.strip())
     missing = [p for p in pkgs if not os.path.exists(os.path.join(system, p + ".u"))]
     if missing:
-        for u, data in backups.items():          # put the old ones back
-            if not os.path.exists(u):
-                open(u, "wb").write(data)
+        old_ones_back()
         raise RuntimeError("%s not created - see the Log / System\\UCC.log" % ", ".join(p + ".u" for p in missing))
     for p in pkgs:
         u = os.path.join(system, p + ".u")
@@ -1424,8 +1438,8 @@ def _create_collection(kf_dir, share, jobs, log, removed=()):
         raise RuntimeError("%s and %sSP already hold %s, but their sources are not in %s\\Classes. "
                            "Compiling now would drop them - put their .uc files there first."
                            % (share, share, ", ".join(lost), share))
-    gone = []
-    for ch in removed:                      # taken out of the collection: their sources go too
+    gone, stay = [], {n.lower() for n in names}
+    for ch in [r for r in removed if r.lower() not in stay]:                      # taken out of the collection: their sources go too
         for pkg in (share, share + "SP"):
             for suf in (".uc", "Species.uc", "VoicePack.uc", "SoundGroup.uc"):
                 f = os.path.join(kf_dir, pkg, "Classes", ch + suf)
@@ -1507,7 +1521,7 @@ def assign(kf_dir, upl, entry, log, mode="sp"):
         raise RuntimeError("This character has no species class")
     sp = client_species(kf_dir, species, entry)
     if mode == "client" and sp_only(kf_dir, species, entry):
-        raise NeedsClient(sp.split(".")[0][:-2] if sp.split(".")[0].lower().endswith("modsp") else base_name(entry))
+        raise NeedsClient(base_name(entry))      # AlucardModSP -> Alucard: the caller adds the "Mod"
     f = {"Mesh": entry["mesh"], "species": sp, "BodySkin": entry.get("body") or "",
          "FaceSkin": entry.get("face") or entry.get("body") or ""}
     if entry.get("portrait"):
@@ -1730,6 +1744,7 @@ def make_collection_server_folder(kf_dir, name, entries, dest, log):
         shutil.copy2(src, os.path.join(root, rel))
         log("  %s" % rel)
     with open(os.path.join(root, "readme.txt"), "w", encoding="latin-1", newline="\r\n") as fh:
-        fh.write("Type inside ServerPerks.ini\n" + "\n".join("CustomCharacters=%s.%s" % (os.path.splitext(os.path.basename(u))[0], e.get("record") or base_name(e)) for e in entries))
+        fh.write("Type inside ServerPerks.ini\n" + "\n".join("CustomCharacters=%s.%s" % (os.path.splitext(os.path.basename(u))[0], n)
+                                                                     for n in member_names(kf_dir, name, entries)[0]))
     log("  readme.txt")
     return {"folder": root}

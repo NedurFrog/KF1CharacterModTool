@@ -1,5 +1,67 @@
 # Changelog
 
+## KF1CMT 0.3
+
+**New**
+
+*Model*
+- Texture Viewer: right-click a texture and choose Properties to see its size and path, and to change its format (DXT1, DXT3 or DXT5).
+- Importing a picture with the same name as an existing texture replaces that texture instead of adding a copy.
+- Importing a `.psk` with the same name as an existing character reimports that character's mesh.
+- "Mesh Reimported!" shows above the character list when a mesh is reimported.
+- Space pauses and resumes the animation, for both the model and the first person arms.
+
+*Character*
+- Right-click a collection and choose Pack Into One. All its models, textures and voices go into one `.ukx`, one `.utx` and one `.uax`, and the collection uses only those. The characters' own files stay as they are.
+- Drag a vanilla character onto another one to move its mod there. If both have a mod, they swap.
+- Hovering a mod shows which pack it comes from.
+
+*General*
+- Press a letter to jump to the next name that starts with it, in an open menu or in the character lists. In a menu, Enter picks it and Esc closes it.
+- Closing the window with unsaved changes lists them and asks first.
+
+**Changed**
+
+*Model*
+- Renaming a character pack waits until you save the pack. Saving also updates the mods, collections and vanilla characters that use it. Quitting without saving changes nothing.
+- Edited material slots, textures and texture folders are yellow until you save.
+- Reimporting a texture keeps its name and everything that uses it.
+- Cropped portraits are named `<Character>_Portrait`. Cancelling the crop keeps the old portrait.
+
+*Voice*
+- Right-clicking a sound group that has sounds shows Clear.
+- Quitting without saving discards unsaved voice edits. The saved voicepack loads next time.
+- Voice groups can now start with the same three letters (Saber and SaberAlt).
+
+*Character*
+- Several Server Perk-only characters are now made client-sided in one compile instead of one each.
+- Preparing a large collection is much faster.
+- Characters packed into a collection show once, not beside their originals.
+- Long names wrap onto more lines instead of being cut off.
+- When a compile fails, the message says why.
+
+**Fixed**
+
+*Model*
+- A `.psk` exported again was not always built into the `.ukx` when you saved.
+- After its pack was renamed, a single character was saved into a new `<Name>_A.ukx` instead of its own file.
+- Renaming a character in a pack left collections and other compiled mods pointing at the old name.
+- A rename that fails puts your own script files back as they were.
+
+*Voice*
+- A sound with the same name as a sound group could stop the voicepack from compiling.
+- Two voice groups with the same prefix could overwrite each other when saved.
+- Voicelines that match the saved voicepack no longer show as unsaved.
+
+*Character*
+- Client-sided versions of `<Name>ModSP` characters were named `<Name>ModMod` and made again on every use.
+- Collections gave some characters another character's portrait, sleeves or skin when they share a package.
+- Two skins of one character (Carlotta and BCarlotta) can be in the same collection.
+- One character whose textures moved inside their package no longer stops a whole collection from compiling.
+- Editing a collection while a member's model is missing now says which one to put back or take out.
+- Compiling could overwrite your own source folder of the same package. It is now always put back.
+- If the tool is closed by force or crashes while compiling, the next start puts the game folder back in order.
+
 ## KF1CMT 0.2
 
 **New**

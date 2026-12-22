@@ -5,6 +5,21 @@ import struct
 
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".gif", ".bmp", ".tga")
 _cache = {}
+FORMATS = ("DXT1", "DXT3", "DXT5")
+
+
+def forced(path):
+    """The DXT format picked for this picture in its Properties window, or None (chosen by its alpha)."""
+    import kf_paths
+    f = kf_paths.load_settings().get("tex_format", {}).get((path or "").lower())
+    return f if f in FORMATS else None
+
+
+def force(path, fmt):
+    import kf_paths
+    d = kf_paths.load_settings()
+    d.setdefault("tex_format", {})[path.lower()] = fmt
+    kf_paths.save_settings(d)
 
 
 def is_image(path):
@@ -36,12 +51,13 @@ def _pad4(im):
     return out
 
 
-def _encode(im, has_alpha):
-    """One mip level as DXT1 / DXT5 blocks (Pillow's own encoder)."""
+def _encode(im, fmt):
+    """One mip level as DXT1 / DXT3 / DXT5 blocks (Pillow's own encoder)."""
     import io
+    has_alpha = fmt != "DXT1"
     im = _pad4(im.convert("RGBA" if has_alpha else "RGB"))
     buf = io.BytesIO()
-    im.save(buf, "DDS", pixel_format="DXT5" if has_alpha else "DXT1")
+    im.save(buf, "DDS", pixel_format=fmt)
     data = buf.getvalue()[128:]
     want = (im.width // 4) * (im.height // 4) * (16 if has_alpha else 8)
     if len(data) != want:
@@ -49,8 +65,8 @@ def _encode(im, has_alpha):
     return data
 
 
-def image_to_dds(data, label="image"):
-    """Bytes of an image file -> bytes of a legacy DXT1 / DXT5 .dds with mip maps."""
+def image_to_dds(data, label="image", fmt=None):
+    """Bytes of an image file -> bytes of a legacy DXT .dds with mip maps. fmt: DXT1 / DXT3 / DXT5; None = by its alpha."""
     import io
     try:
         from PIL import Image
@@ -64,6 +80,9 @@ def image_to_dds(data, label="image"):
     has_alpha = im.mode in ("RGBA", "LA", "PA", "La", "RGBa") or (im.mode == "P" and "transparency" in im.info)
     if has_alpha and im.convert("RGBA").getchannel("A").getextrema()[0] >= ALPHA_OPAQUE:
         has_alpha = False                      # alpha that never drops below the threshold counts as opaque: DXT1 is enough
+    if fmt:
+        has_alpha = fmt != "DXT1"
+    fmt = fmt or ("DXT5" if has_alpha else "DXT1")
     im = im.convert("RGBA" if has_alpha else "RGB")
     w, h = im.size
     tw, th = _pow2(w), _pow2(h)
@@ -71,11 +90,11 @@ def image_to_dds(data, label="image"):
         im = im.resize((tw, th), Image.LANCZOS)
     levels, cur = [], im
     while True:
-        levels.append(_encode(cur, has_alpha))
+        levels.append(_encode(cur, fmt))
         if cur.size == (1, 1):
             break
         cur = cur.resize((max(1, cur.size[0] // 2), max(1, cur.size[1] // 2)), Image.BOX)
-    fourcc = b"DXT5" if has_alpha else b"DXT1"
+    fourcc = fmt.encode()
     head = b"DDS " + struct.pack("<7I", 124, 0x1 | 0x2 | 0x4 | 0x1000 | 0x20000 | 0x80000, th, tw, len(levels[0]), 0, len(levels))
     head += b"\0" * 44 + struct.pack("<2I4s5I", 32, 4, fourcc, 0, 0, 0, 0, 0) + struct.pack("<5I", 0x401008, 0, 0, 0, 0)
     return head + b"".join(levels)
@@ -84,11 +103,12 @@ def image_to_dds(data, label="image"):
 def read(path):
     """Bytes for `path` as a .dds: a picture is converted (and remembered while the file is unchanged)."""
     st = os.stat(path)
-    key = (path, st.st_mtime_ns, st.st_size)
+    fmt = forced(path)
+    key = (path, st.st_mtime_ns, st.st_size, fmt)
     hit = _cache.get(path)
     if hit and hit[0] == key:
         return hit[1]
     with open(path, "rb") as fh:
-        out = image_to_dds(fh.read(), os.path.basename(path))
+        out = image_to_dds(fh.read(), os.path.basename(path), fmt)
     _cache[path] = (key, out)
     return out

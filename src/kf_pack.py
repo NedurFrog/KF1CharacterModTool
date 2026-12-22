@@ -321,56 +321,103 @@ def patch_utx(src_path, group, new_utx=None, dst_path=None):
     pkg.exports = exports
 
     if new_utx is not None:
-        src = Pkg(data=new_utx)
-        # the group itself
-        if gi:
-            gnum = new_no[gi]
-        else:
-            pkg_cls = _import(pkg, "Core", "Class", 0, "Package")
-            flags = next((e["flags"] for e in pkg.exports if pkg.class_name(e) == "Package"), 0x70004)
-            pkg.exports.append({"cls": pkg_cls, "sup": 0, "outer": 0, "name": pkg.name_index(group), "flags": flags,
-                                "size": 1, "data": compact(pkg.name_index("None")), "off": 0})
-            gnum = len(pkg.exports)
-        nmap = {}
-
-        def name_map(i):
-            if i not in nmap:
-                nmap[i] = pkg.name_index(src.name(i), src.names[i][1])
-            return nmap[i]
-
-        imap = {}
-
-        def import_map(i):               # src import (negative) -> pkg import (negative)
-            if i in imap:
-                return imap[i]
-            im = src.imports[-i - 1]
-            outer = import_map(im["outer"]) if im["outer"] < 0 else 0
-            r = _import(pkg, src.name(im["cpkg"]), src.name(im["cls"]), outer, src.name(im["name"]))
-            imap[i] = r
-            return r
-        first = len(pkg.exports) + 1
-        src_order = [k + 1 for k, e in enumerate(src.exports) if src.class_name(e) != "Package"]
-        emap = {old: first + n for n, old in enumerate(src_order)}
-
-        def obj_map(v):
-            if v > 0:
-                return emap[v]
-            if v < 0:
-                return import_map(v)
-            return 0
-        taken = {pkg.name(e["name"]).lower() for e in pkg.exports if e["outer"] == gnum}
-        for old in src_order:
-            e = src.exports[old - 1]
-            nm = src.name(e["name"])
-            if nm.lower() in taken:
-                raise PackError("%s is already in %s" % (nm, group))
-            ne = {"cls": obj_map(e["cls"]), "sup": 0, "outer": gnum, "name": name_map(e["name"]), "flags": e["flags"],
-                  "size": e["size"], "data": e["data"], "off": 0}
-            if e["size"]:
-                tex = src.class_name(e) == "Texture"
-                ne["reencode"] = (lambda d, t: (lambda off: reencode(src, d, off, name_map, obj_map, t)))(e["data"], tex)
-            pkg.exports.append(ne)
+        _add_group(pkg, group, new_utx, new_no[gi] if gi else None)
     return write_pkg(pkg, dst_path)
+
+
+def patch_utx_many(path, items):
+    """Adds several new groups [(group, new_utx bytes)] to the texture package at `path`, written once at the end."""
+    pkg = Pkg(path)
+    if pkg.exports:
+        raise PackError("%s is not empty" % os.path.basename(path))
+    for group, new_utx in items:
+        _add_group(pkg, group, new_utx, None)
+    write_pkg(pkg, path)
+
+
+def _add_group(pkg, group, new_utx, gnum):
+    """The objects of `new_utx` go into `group` of the loaded package (gnum: its export number, None = a new group)."""
+    src = Pkg(data=new_utx)
+    # the group itself
+    if gnum is None:
+        pkg_cls = _import(pkg, "Core", "Class", 0, "Package")
+        flags = next((e["flags"] for e in pkg.exports if pkg.class_name(e) == "Package"), 0x70004)
+        pkg.exports.append({"cls": pkg_cls, "sup": 0, "outer": 0, "name": pkg.name_index(group), "flags": flags,
+                            "size": 1, "data": compact(pkg.name_index("None")), "off": 0})
+        gnum = len(pkg.exports)
+    nmap = {}
+
+    def name_map(i):
+        if i not in nmap:
+            nmap[i] = pkg.name_index(src.name(i), src.names[i][1])
+        return nmap[i]
+
+    imap = {}
+
+    def import_map(i):               # src import (negative) -> pkg import (negative)
+        if i in imap:
+            return imap[i]
+        im = src.imports[-i - 1]
+        outer = import_map(im["outer"]) if im["outer"] < 0 else 0
+        r = _import(pkg, src.name(im["cpkg"]), src.name(im["cls"]), outer, src.name(im["name"]))
+        imap[i] = r
+        return r
+    first = len(pkg.exports) + 1
+    src_order = [k + 1 for k, e in enumerate(src.exports) if src.class_name(e) != "Package"]
+    emap = {old: first + n for n, old in enumerate(src_order)}
+
+    def obj_map(v):
+        if v > 0:
+            return emap[v]
+        if v < 0:
+            return import_map(v)
+        return 0
+    taken = {pkg.name(e["name"]).lower() for e in pkg.exports if e["outer"] == gnum}
+    for old in src_order:
+        e = src.exports[old - 1]
+        nm = src.name(e["name"])
+        if nm.lower() in taken:
+            raise PackError("%s is already in %s" % (nm, group))
+        ne = {"cls": obj_map(e["cls"]), "sup": 0, "outer": gnum, "name": name_map(e["name"]), "flags": e["flags"],
+              "size": e["size"], "data": e["data"], "off": 0}
+        if e["size"]:
+            tex = src.class_name(e) == "Texture"
+            ne["reencode"] = (lambda d, t: (lambda off: reencode(src, d, off, name_map, obj_map, t)))(e["data"], tex)
+        pkg.exports.append(ne)
+
+
+def replace_textures(utx, tex_pkg):
+    """The .utx bytes with every reimported / overwritten texture of it given its new picture, whichever character's
+    group it is in (same object, name and flags). None when there is nothing to replace."""
+    import kf_vfs
+    from kf_utx import build_utx, TEXTURE_FLAGS
+    want = {p[len(kf_vfs.GAME):].split(".", 1)[1].lower(): p for p in kf_vfs.texture_overrides()
+            if p.lower().startswith("%s%s." % (kf_vfs.GAME, tex_pkg.lower()))}
+    if not want:
+        return None
+    pkg = Pkg(utx)
+    hits = {n: want[pkg.path(n).lower()] for n, e in enumerate(pkg.exports, 1)
+            if pkg.class_name(e) == "Texture" and pkg.path(n).lower() in want}
+    if not hits:
+        return None
+    ident = lambda v: v
+    ident.identity = True
+    for n, e in enumerate(pkg.exports, 1):
+        if e["size"]:
+            e["reencode"] = (lambda d, t: (lambda off: reencode(pkg, d, off, ident, ident, t)))(e["data"], _texture_like(pkg, e))
+    for n, path in hits.items():
+        e = pkg.exports[n - 1]
+        name = pkg.name(e["name"])
+        props = _split_props(pkg, e["data"])[0]
+        flags = {f: True for f, _raw in props if f in TEXTURE_FLAGS}
+        src = Pkg(data=build_utx([(name, kf_vfs.read_bytes(path), flags)]))
+        obj = next(x for x in src.exports if src.class_name(x) == "Texture")
+        nmap = lambda i: pkg.name_index(src.name(i), src.names[i][1])
+        omap = lambda v: 0 if not v else _import(pkg, "Core", "Class", _import(pkg, "Core", "Package", 0, "Engine"), src.obj_name(v))
+        data = reencode(src, obj["data"], 0, nmap, omap, True)
+        e["data"], e["size"] = data, obj["size"]
+        e["reencode"] = (lambda d: (lambda off: reencode(pkg, d, off, ident, ident, True)))(data)
+    return write_pkg(pkg, None)
 
 
 def _import(pkg, cpkg, cls, outer, name):
@@ -555,6 +602,8 @@ def _pack_character_objects(job, log):
         p = job.get(key)
         if p:
             nm = own_name(p) or char + suffix
+            if key == "portrait" and p.startswith(kf_vfs.MEMT) and kf_vfs.display_name(p).lower().startswith(nm.lower()):
+                nm = kf_vfs.display_name(p)                  # a crop keeps the name it was given (_Portrait1 ...)
             if p.lower() not in by_key:
                 taken.add(nm.lower())
                 textures.append((nm, kf_vfs.read_bytes(p), {}))
@@ -968,6 +1017,11 @@ def save_internal(job, log=print):
         if not k or not is_file(now):
             raise PackError("the %s is named by the pack's .u: it can only get a new image of one stored in %s.ukx" % (label, pack))
         new_image(k, now)
+    # --- textures reimported in place (same path, new picture) ---
+    for path in kf_vfs.texture_overrides():
+        k = own(path)
+        if k and pkg.class_name(pkg.exports[k - 1]) == "Texture":
+            new_image(k, path)
     # --- renames and group moves made in the Texture Viewer ---
     for path, new in (job.get("renames") or {}).items():
         renames.append((path.split(".")[-1], new))
@@ -1025,6 +1079,7 @@ def save_internal(job, log=print):
         if os.path.exists(tmp):
             os.remove(tmp)
     kf_vfs._mem.clear()
+    kf_vfs.drop_overrides(pack)
     return [pack]
 
 
@@ -1059,7 +1114,9 @@ def change_pack(job, log=print):
     import contextlib
     stack = contextlib.ExitStack()
     src_name = "CharModPackSrc.ukx"
+    import kf_journal
     try:
+        stack.enter_context(kf_journal.note(kf, remove=[ukx, utx] if fresh else [], copy=[] if fresh else [ukx, utx]))
         # --- read everything first (the packs are about to be rewritten) ---
         names = [e[1] for e in package_index(ukx)[2] if e[0] == "SkeletalMesh"] if os.path.isfile(ukx) else []
         if mode != "add" and char not in names:
@@ -1110,6 +1167,9 @@ def change_pack(job, log=print):
             after = texture_fingerprints(utx, char)
             if after != before:
                 raise PackError("the other characters' textures did not survive unchanged")
+            data = replace_textures(utx, job["tex_pkg"])      # overwritten textures outside this character's group
+            if data:
+                open(utx, "wb").write(kf_guid.with_guid(data, guids[utx]))
         if mode == "save" and mesh is None:
             # the mesh stays as it is: its materials must still be there, with the same class
             want = {p: c for p, c in _import_classes(ukx).items() if p in {x.lower() for x in finals}}
@@ -1193,6 +1253,7 @@ def change_pack(job, log=print):
                 if path.split(".")[0].lower() == job["tex_pkg"].lower() and path.lower() not in have:
                     raise PackError("%s (used by %s) is missing from the texture pack" % (path, n))
         kf_vfs._mem.clear()
+        kf_vfs.drop_overrides(job["tex_pkg"])
         log("  %s: %s" % (job["pack_ukx"], ", ".join(result)))
         return result
     except Exception:

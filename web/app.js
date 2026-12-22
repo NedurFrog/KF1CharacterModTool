@@ -87,6 +87,14 @@
     E.vnames.sort(El);
     let g = {};
     (vgFill(g), (E.vsets[n] = g), (E.vsaved[n] = {}), (E.vobjs[n] = {}));
+    vgSetPref(n);
+  }
+  // the first 3 letters, unless another group has them already (Saber / SaberAlt, UMP45 / UMP9): then the whole name
+  function vgSetPref(n) {
+    let used = new Set(E.vnames.filter((x) => x !== n).map((x) => vgPref(x).toLowerCase())),
+      p = n.slice(0, 3);
+    for (let i = 1; used.has(p.toLowerCase()); i++) p = i === 1 ? n : n + i;
+    p === n.slice(0, 3) ? delete E.vpref[n] : (E.vpref[n] = p);
   }
   function vgMove(paths, target) {
     let ps = new Set(paths);
@@ -169,6 +177,34 @@
     let all = a.filter(Boolean);
     return Object.assign(new Set(all), { n: all.length });
   };
+  // a voicepack restored with unsaved changes points at the imported sound files, the .uax at its own copies: they are
+  // matched by voiceline name, so only real differences show yellow (and none at all means it is saved)
+  // (two files with the same audio are stored as one sound in the .uax: they count as each other)
+  async function vgSavedMatch(t) {
+    let key = (s) => String(s || "").replace(/[^A-Za-z0-9_]/g, "_").toLowerCase(),
+      theirs = new Map((t.lines || []).map((l) => [l.path, key(l.name)])),
+      mine = new Map(E.lines.map((l) => [key(l.name), l.path])),
+      hash = await Le.api("voice_hashes", E.lines.map((l) => l.path)),
+      map = (gs, now) =>
+        Object.fromEntries(
+          Object.entries(gs || {}).map(([g, a]) => [
+            g,
+            a.map((p) => {
+              let q = p && mine.get(theirs.get(p));
+              return (q && hash[q] && (((now || {})[g] || []).find((x) => hash[x] === hash[q]) || q)) || q || p;
+            }),
+          ]),
+        );
+    vgStash();
+    let vsets = Object.fromEntries(Object.entries(t.vsets || {}).map(([k, v]) => [k, { ...v, groups: map(v.groups, E.vsets[k]) }])),
+      groups = map(t.groups, E.vsets[""]);
+    vgSavedFrom({ groups, vsets });
+    vgStash();
+    let list = (a) => (a || []).filter(Boolean).slice().sort().join("|"),
+      same = (now, was) => [...new Set([...Object.keys(now || {}), ...Object.keys(was || {})])].every((g) => list((now || {})[g]) === list((was || {})[g])),
+      saved = { "": groups, ...Object.fromEntries(Object.entries(vsets).map(([k, v]) => [k, v.groups])) };
+    !E.renamedFrom && Object.keys({ ...E.vsets, ...saved }).every((k) => same(E.vsets[k], saved[k])) && ((E.dirty = !1), (E.fresh = new Set()), ps());
+  }
   function vgSavedFrom(t) {
     let mk = (gs) => {
       let o = {};
@@ -210,11 +246,9 @@
             let v = Xe("kdName").value.trim(),
               err = !/^[A-Za-z0-9]+$/.test(v)
                 ? "Use letters and digits only."
-                : E.vnames.some((x) => x !== own && vgPref(x) && vgPref(x).toLowerCase() === v.slice(0, 3).toLowerCase())
-                  ? `Another group already uses the prefix ${vgPref(v)}_`
-                  : E.vnames.some((x) => x !== own && x.toLowerCase() === v.toLowerCase())
-                    ? "That group already exists."
-                    : "";
+                : E.vnames.some((x) => x !== own && x.toLowerCase() === v.toLowerCase())
+                  ? "That group already exists."
+                  : "";
             if (err) return void (Xe("kdNameErr").textContent = err);
             (Le.closeDialog(), done(v));
           },
@@ -416,7 +450,7 @@
               la();
               vgFill(set);
               E.vsets[cur] = set;
-              pref !== void 0 && (E.vpref[cur] = pref);
+              pref !== void 0 && !E.vnames.some((x) => x !== cur && vgPref(x).toLowerCase() === pref.toLowerCase()) && (E.vpref[cur] = pref);
               vgSwitch(cur);
               (vgFixLines(), (E.fresh = E.fresh || new Set()), used.forEach((p) => E.fresh.add(p)), (E.vsaved[cur] = {}), (E.saved = E.vsaved[cur]), (E.dirty = !0), ps(), on(), hr());      // yellow: none of it is in the file until the voicepack is saved
               Le.log(`Duplicated group ${cur} into ${Hi(target)} - not saved yet`);
@@ -461,7 +495,7 @@
             if (n === cur) return;
             vgStash();
             let mv = (o) => ((o[n] = o[cur]), delete o[cur]);
-            (mv(E.vsets), mv(E.vsaved), mv(E.vobjs), mv(E.vpref), delete E.vpref[n], Object.keys(E.vobjs[n] || {}).forEach((k) => (E.vobjs[n][k] = ["", n])), (E.vnames = E.vnames.map((x) => (x === cur ? n : x)).sort(El)), (E.vg = n), (E.dirty = !0), ps(), on());
+            (mv(E.vsets), mv(E.vsaved), mv(E.vobjs), mv(E.vpref), delete E.vpref[n], Object.keys(E.vobjs[n] || {}).forEach((k) => (E.vobjs[n][k] = ["", n])), (E.vnames = E.vnames.map((x) => (x === cur ? n : x)).sort(El)), vgSetPref(n), (E.vg = n), (E.dirty = !0), ps(), on());
           }),
       ],
       [
@@ -569,10 +603,12 @@
           E.dirty
             ? E.uax &&
               Le.api("voice_load_uax", E.uax).then((t) => {
-                t && t.groups && (vgSavedFrom(t), on());
+                t && t.groups && vgSavedMatch(t).then(() => on());
               })
             : Rl())
-        : n && (await Le.api("voice_exists", n)) && (await Pl(`KF_${n}Voice.uax`)),
+        : e && e.reload && e.uax
+          ? await Pl(e.uax)      // unsaved edits were discarded at the last quit: the saved .uax is loaded
+          : n && (await Le.api("voice_exists", n)) && (await Pl(`KF_${n}Voice.uax`)),
       on());
   }
   function Rl() {
@@ -676,6 +712,7 @@
   }
   // a voicepack with unsaved changes (or one that was only just created) waits in memory while another one is open
   var __vsFields = ["lines", "groups", "groupNames", "objects", "uax", "dirty", "official", "vnames", "cats", "cat", "vg", "vsets", "vobjs", "vpref", "vsaved", "saved", "fresh", "renamedFrom"];
+  window.__vUnsaved = () => [E.uax && E.dirty ? E.uax : null, ...[...(E.vstash ? E.vstash.values() : [])].map((st) => st.uax)].filter((u, i, a) => u && a.indexOf(u) === i);
   function vsHas(n) {
     return !!(n && E.vstash && E.vstash.has(String(n).toLowerCase()));
   }
@@ -902,6 +939,7 @@
       E.groupNames.forEach((r) => {
         let ob = vg ? (E.vobjs[vg] || {})[r] : null,
           key = vg ? (ob && ob[0] ? ob[0] : vgKey(vg, r)) : r;
+        for (let k = key, i = 1; Object.keys(t).some((x) => x.toLowerCase() === key.toLowerCase()); i++) key = i === 1 && vg ? `${vg}_${r}` : `${k}_${i}`;   // two groups never share one name: the second would replace the first
         ((t[key] = set[r] || []), vg ? (o[key] = [key, vg]) : E.objects[r] && (o[key] = E.objects[r]));
       });
     });
@@ -1268,7 +1306,13 @@
       Xe("vGroups").addEventListener("contextmenu", (u) => {
         let r = u.target.closest(".vrow");
         if (!r) return;
-        (u.preventDefault(), r.dataset.g === E.cur && ((E.cur = null), E.asel.clear(), on()));
+        u.preventDefault();
+        let g = r.dataset.g;
+        if (!(E.groups[g] || []).length) return void (g === E.cur && ((E.cur = null), E.asel.clear(), on()));
+        // a group with sounds: Clear, the same as picking it and pressing Clear All
+        let x = u.clientX,
+          y = u.clientY;
+        Le.popMenuAt(x, y, [["Clear", () => (E.cur !== g && ((E.cur = g), E.asel.clear(), on()), Xe("vEmpty").onclick())]]);
       }),
       (Xe("vGrp").onchange = vgChange),
       (Xe("vGrp").oncontextmenu = vgMenu),
@@ -1657,8 +1701,9 @@
               box.appendChild(el);
             });
           };
-        build(De("collAll"), all.filter((i) => !inside.has(i)), selA, "A");
+        build(De("collAll"), all.filter((i) => !inside.has(i) && (!ne.mods[i].copy || original.has(i))), selA, "A");
         build(De("collIn"), all.filter((i) => inside.has(i)), selI, "I");
+        (__fitNames(De("collAll")), __fitNames(De("collIn")));
       };
     Ye.kfDialog(
       existing ? "Edit Character Collection" : "Create new character collection",
@@ -1692,7 +1737,7 @@
               });
               if (!o.running) {
                 __box.style.display = "none";
-                if ((clearInterval(tick), !o.ok)) return o.no_ucc || Ye.kfDialog("Compile failed", '<div class="small">See the Log tab for what UCC said.</div>', Jn);
+                if ((clearInterval(tick), !o.ok)) return o.no_ucc || Ye.kfDialog("Compile failed", __whyFailed(o), Jn);
                 await ua();
                 Ye.kfDialog(
                   `${name} ${existing ? "updated" : "created"}`,
@@ -2053,7 +2098,7 @@
     ne.upls.forEach((u) => {
       let v = ne.upl === u.file ? ne.slot : ne.pend.get(u.file),
         now = v === void 0 ? Ul(u) : v;
-      now === m && (__isPendingValue(u, v) ? (st = "pend") : st || (st = "mod"));
+      (now === m || (now && now.copy && now.label.toLowerCase() === m.label.toLowerCase())) && (__isPendingValue(u, v) ? (st = "pend") : st || (st = "mod"));
     });
     return st;
   }
@@ -2069,12 +2114,13 @@
         (r.ondblclick = () => __collDlg(c)),
         (r.onmousedown = (ev) => ev.button === 1 && ev.preventDefault()),
         (r.onauxclick = (ev) => ev.button === 1 && (ev.preventDefault(), (ne.mod = null), (ne.coll = c.name), ms(), __showSources(c.name))),
-        (r.oncontextmenu = (ev) => (ev.preventDefault(), (ne.mod = null), (ne.coll = c.name), ms(), Ye.popMenuAt(ev.clientX, ev.clientY, [["Edit", () => __collDlg(c)], ["Delete", () => __delColl(c)]]))),
+        (r.oncontextmenu = (ev) => (ev.preventDefault(), (ne.mod = null), (ne.coll = c.name), ms(), Ye.popMenuAt(ev.clientX, ev.clientY, [["Edit", () => __collDlg(c)], ["Pack Into One...", () => __packColl(c)], ["Delete", () => __delColl(c)]]))),
         n.appendChild(r));
     });
     (ne.mods.forEach((i, s) => {
+        if (i.copy) return;                                                  // the packed copy is in its collection's card
         let r = Qh(i.label, i.portrait, ne.mod === i, !1);
-        ((r.title = i.label),
+        ((r.title = `${i.label}\n${(i.mesh || "").split(".")[0]}`),          // the pack tells two characters of one name apart
           ((st) => st && r.querySelector(".un").classList.add(st === "pend" ? "pend" : "mod"))(__assignState(i)),
           (i.missing_mesh || ne.voiceMissing.has(i) || ((ne.scan && ne.scan.get(__mk(i))) || []).length) && r.querySelector(".un").classList.add("miss"),
           ((ne.scan && ne.scan.get(__mk(i))) || []).length && (r.title += `\nMissing: ${ne.scan.get(__mk(i)).join(", ")}`),
@@ -2150,7 +2196,32 @@
       }),
       ur(),
       yp(),
-      __listUi());
+      __listUi(),
+      __fitNames(n),
+      __fitNames(t));
+    __fitWatch || ((__fitWatch = new ResizeObserver((l) => l.forEach((x) => __fitNames(x.target)))), __fitWatch.observe(n), __fitWatch.observe(t));
+  }
+  // a name too long for its card gets slightly smaller letters, and when that is not enough more lines, which grow up over
+  // the picture so that every card keeps its height
+  var __fitWatch;
+  function __fitNames(box) {
+    let un = [...box.querySelectorAll(".un")],
+      rg = document.createRange(),
+      wide = (x) => (rg.selectNodeContents(x), Math.ceil(rg.getBoundingClientRect().width) + 6);      // scrollWidth rounds down
+    un.forEach((x) => x.style.lineHeight && ((x.style.cssText = ""), x.classList.contains("wrap") && (x.classList.remove("wrap"), (x.textContent = x.textContent))));   // a <wbr> breaks the line even in "nowrap"
+    let wrapped = un
+      .map((x) => [x, x.clientWidth, Math.max(wide(x), x.scrollWidth), x.clientHeight])            // read them all first: one layout, not one per card
+      .filter(([x, w, need, h]) => {
+        if (!w || need <= w) return false;
+        let px = Math.floor((110 * (w - 7)) / (need - 6)) / 10 - 0.2;
+        x.style.lineHeight = h - 4 + "px";
+        if (px >= 9.5) return (x.style.fontSize = px + "px"), false;
+        x.innerHTML = dn(x.textContent).replace(/_|[a-z](?=[A-Z])/g, "$&<wbr>");
+        x.style.lineHeight = "11px";
+        x.classList.add("wrap");
+        return true;
+      });
+    wrapped.map(([x, , , h]) => [x, h - x.clientHeight]).forEach(([x, up]) => (x.style.marginTop = up + "px"));
   }
   // middle click on a vanilla character: its .upl, one field per line
   async function __showUpl(u) {
@@ -2219,9 +2290,15 @@
   function __isPendingValue(u, v) {
     return v !== void 0 && v !== Ul(u) && !(v === null && !u.modified);
   }
+  // the mod a vanilla slot has now, unsaved changes included (null = the game's own character)
+  function __slotMod(u) {
+    let v = ne.upl === u.file ? ne.slot : ne.pend.get(u.file);
+    return v === void 0 ? Ul(u) : v;
+  }
   function __isPending(u) {
     return __isPendingValue(u, ne.upl === u.file ? ne.slot : ne.pend.get(u.file));
   }
+  window.__cUnsaved = () => (ne.upls || []).filter(__isPending).map((u) => u.file);
   function __stash() {
     ne.upl && ne.slot !== void 0 ? ne.pend.set(ne.upl, ne.slot) : ne.upl && ne.pend.delete(ne.upl);
   }
@@ -2267,7 +2344,8 @@
       vanAt = (s) => {                  // the vanilla character card under the mouse (a mod card dropped on it is assigned to it)
         let el = document.elementFromPoint(s.clientX, s.clientY);
         return (el && el.closest && el.closest("#cPick .utile")) || null;
-      };
+      },
+      slotMod = (d) => d.kind === "van" && !!__slotMod(d.item);      // a vanilla card that has a mod on it
     (document.addEventListener("mousedown", (s) => {
       if (s.button !== 0 || Ye.state.tab !== "compile") return;
       let r = s.target.closest && s.target.closest("#cMods .utile, #cPick .utile, #cPortV, #cPortM");
@@ -2290,9 +2368,9 @@
           t.innerHTML = o ? `<img src="${o.src}" alt="">` : "";
         }
         document.querySelectorAll("#cPick .utile.dropt").forEach((x) => x.classList.remove("dropt"));
-        if (n.kind === "mod") {
+        if (n.kind === "mod" || slotMod(n)) {
           let v = vanAt(s);
-          v && v.classList.add("dropt");
+          v && v !== n.el && v.classList.add("dropt");
         }
         let r = i(s),
           a = n.kind === "outV" || n.kind === "outM";
@@ -2317,7 +2395,17 @@
           ur();
           return;
         }
-        let vt = r.kind === "mod" ? vanAt(s) : null;
+        let vt = r.kind === "mod" || slotMod(r) ? vanAt(s) : null;
+        if (vt && vt.dataset.f && r.kind === "van") {      // a slot's mod dropped on another slot: it moves there, and the mod that was there comes back
+          ((r.el.dataset.dragged = "1"), setTimeout(() => delete r.el.dataset.dragged, 0));
+          if (vt.dataset.f !== r.item.file) {
+            let to = ne.upls.find((l) => l.file === vt.dataset.f),
+              a = __slotMod(r.item),
+              b = __slotMod(to);
+            (__pickUpl(r.item.file), (ne.slot = b), __commit(), __pickUpl(to.file), (ne.slot = a), __commit());
+          } else ms();
+          return;
+        }
         if (vt && vt.dataset.f) {          // a mod card dropped straight on a vanilla card: that one gets the mod character
           ((r.el.dataset.dragged = "1"), setTimeout(() => delete r.el.dataset.dragged, 0));
           (__pickUpl(vt.dataset.f), (ne.slot = r.item), ms(), __commit());
@@ -2413,7 +2501,7 @@
           let o = await Ye.api("poll");
           if ((o.lines.forEach((l) => Ye.log(l)), !o.running)) {
             if ((clearInterval(a), __sv(), (De("cCreate").disabled = !1), !o.ok))
-              return o.no_ucc || Ye.kfDialog("Compile failed", '<div class="small">See the Log tab for what UCC said.</div>', Jn);
+              return o.no_ucc || Ye.kfDialog("Compile failed", __whyFailed(o), Jn);
             (await ua(e),
               Ye.kfDialog(
                 `${e} ${t ? "updated" : "created"}`,
@@ -2451,7 +2539,7 @@
         }
         // a character of a collection: it leaves the collection, the others are rebuilt without it
         // members whose mesh package is gone from the game folder can not be rebuilt: they leave together with this one
-        let dead = coll.members.filter((m) => m !== n && m.has_ukx === !1),
+        let dead = coll.members.filter((m) => m !== n && m.missing_mesh),
           rest = coll.members.filter((m) => m !== n && !dead.includes(m));
         assigned = ne.upls.filter((u) => [n, ...dead].includes(Ul(u)));
         if (!rest.length) {                                   // the last one: nothing to rebuild
@@ -2468,7 +2556,7 @@
           let o = await Ye.api("poll");
           if ((o.lines.forEach((l) => Ye.log(l)), !o.running)) {
             clearInterval(tick);
-            if (!o.ok) return (await ua(), o.no_ucc || Ye.kfDialog("Compile failed", '<div class="small">See the Log tab for what UCC said.</div>', Jn));
+            if (!o.ok) return (await ua(), o.no_ucc || Ye.kfDialog("Compile failed", __whyFailed(o), Jn));
             for (let u of assigned) await Ye.api("compile_restore", u.file, !0);
             finish();
           }
@@ -2532,6 +2620,13 @@
         ),
       );
       if (!go) return;
+    }
+    if (spOnly.length > 1) {                  // all of them in one compile; should it fail, each is tried on its own below
+      let r = await Ye.api("compile_clients", spOnly);
+      if (r.started) {
+        Ye.log(`=== SAVE: compiling ${r.package} ===`);
+        if ((await __bgJob("Compiling")).cancelled) return Ye.log("Saving cancelled");
+      }
     }
     let done = window.__saving ? window.__saving() : () => {};
     try {
@@ -2615,6 +2710,55 @@
         },
       ],
     );
+  }
+  // the whole collection into one character pack (.ukx + .utx) and one voicepack; the characters' own files are not touched
+  async function __packColl(c) {
+    let i = await Ye.api("collection_pack_info", c.name, c.members);
+    if (i.error) return Ye.kfDialog("Cannot pack", `<div class="e">${dn(i.error)}</div>`, Jn);
+    Ye.kfDialog(
+      `Pack ${c.name} into one?`,
+      `<div>The models, textures and voices of its ${c.members.length} characters go into:</div>
+       <div class="w" style="margin:8px 0">${i.files.map(dn).join("<br>")}</div>
+       <div class="small">${dn(c.name)} will use only these files. The characters' own files are not changed.</div>` +
+        (i.replace.length ? `<div class="small">The files with these names that are there now go to the recycle bin.</div>` : "") +
+        (i.dropped.length ? `<div class="e small">No longer in the collection, so left out: ${dn(i.dropped.join(", "))}</div>` : ""),
+      [
+        { label: "NO" },
+        {
+          label: "YES",
+          primary: !0,
+          keepOpen: !0,
+          onClick: async () => {
+            Ye.closeDialog();
+            let r = await Ye.api("collection_pack", c.name, c.members);
+            if (r.error) return Ye.kfDialog("Cannot pack", `<div class="e">${dn(r.error)}</div>`, Jn);
+            let p = await __bgJob(`Packing ${c.name}`);
+            if (p.cancelled) return Ye.log("Packing cancelled - nothing was changed");
+            if (!p.ok) return Ye.kfDialog("Not packed", `<div class="e">${dn(p.why)}</div><div class="small">Nothing was changed.</div>`, Jn);
+            await ua();
+            Ye.kfDialog(`${c.name} packed`, `<div class="w">${i.files.map(dn).join("<br>")}</div>`, Jn);
+          },
+        },
+      ],
+    );
+  }
+  // the reason a compile failed, for its box
+  function __whyFailed(o) {
+    return `${o.why ? `<div class="e">${dn(o.why)}</div>` : ""}<div class="small">Nothing was changed. The Log tab has the full compiler output.</div>`;
+  }
+  // waits for the background job with the progress box (and its Cancel button); why = the last error line it logged
+  function __bgJob(title) {
+    let done = window.__saving(title + "...");
+    return new Promise((res) => {
+      let tick = setInterval(async () => {
+        let o = await Ye.api("poll");
+        o.lines.forEach((l) => {
+          let m = /^@@(\d+)\|(.*)$/.exec(l);
+          m ? done.show(m[1], m[2], title) : Ye.log(l);
+        });
+        o.running || (clearInterval(tick), done(), res(Object.assign({}, o, { why: o.why || "See the Log tab." })));
+      }, 400);
+    });
   }
   async function __euColl(c) {
     let t = await Ye.api("compile_export_collection_sp", c.name, c.members);
@@ -24664,7 +24808,9 @@ void main() {
     ee = (n) => document.getElementById(n),
     ds = (n) => (
       (n = n || ""),
-      n.startsWith("kfgame:")
+      n.startsWith("memtex:")
+        ? n.slice(7)
+        : n.startsWith("kfgame:")
         ? n.slice(7).split(".").pop()
         : n.startsWith("kfmesh:") || n.startsWith("kfsnd:")
           ? n.split("|").pop()
@@ -24952,7 +25098,7 @@ void main() {
   async function Cf() {
     let n = us[Fi],
       e = await Af(n);
-    !e || n !== us[Fi] || (mn && (_n = ol(_n, mn, dh, e)), gn && (Ui = ol(Ui, gn.mesh, fh, e)), Rf());
+    !e || n !== us[Fi] || ((__animPaused = !1), mn && (_n = ol(_n, mn, dh, e)), gn && (Ui = ol(Ui, gn.mesh, fh, e)), Rf());
   }
   function vv() {
     ((Fi = (Fi + 1) % us.length), ee("aAn") && (ee("aAn").value = String(Fi)), Cf());
@@ -25991,7 +26137,7 @@ void main() {
           let v = sel.value;
           if (v === "__choose") return ((sel.value = prev), na(key));
           if (v === "") return __clearExtra(key);
-          (A.tvDirty.add(v), __setExtra(key, v));
+          (key !== "portrait" && A.tvDirty.add(v), __setExtra(key, v));
         };
       }),
       _ && (_.onchange = () => _setOfficialSleeve(_.value)),
@@ -26224,7 +26370,30 @@ void main() {
       (__lpDepth--, _updDirty());
     }
   }
+  // yellow names in the slot list: what differs from the saved character
+  function __markSlots() {
+    let so = !A.locked && !A.importPack && __savedObj(),
+      edited = (p) => !!p && (!/^kf(game|ref):/.test(p) || !!(A.texOver && A.texOver.has(p))) && !!(A.tvDirty && A.tvDirty.has(p));      // a picture read again from disk keeps its path
+    document.querySelectorAll("#slotList .perk").forEach((row) => {
+      let id = row.dataset.slot,
+        ch = !1;
+      if (so && A.psk) {
+        let ex = so.extras || {};
+        if (id === "portrait") ch = (ex.portrait || null) !== (A.extras.portrait || null) || edited(A.extras.portrait);
+        else if (id === "sleeves")
+          ch = (ex.sleeves || null) !== (A.extras.sleeves || null) || !!so.sleevesCustom !== !!A.sleevesCustom || (so.sleeveRef || null) !== (A.sleeveRef || null) || edited(A.extras.sleeves);
+        else if (A.slots[+id]) {
+          let sl = A.slots[+id],
+            was = (so.slots || []).find((x) => x.material === sl.material);
+          ch = !was || JSON.stringify(was) !== JSON.stringify(Uf(sl)) || __slotRefs(sl).some(edited);
+        }
+      }
+      let nm = row.querySelector(".nm");
+      nm && nm.classList.toggle("chg", ch);
+    });
+  }
   function _updDirty() {
+    __markSlots();
     __scaleMark();
     __markPacks();
     let n = ee("charDirty");
@@ -26240,7 +26409,7 @@ void main() {
     n.classList.remove("locked");
     let t = !!(A.pack || A.importPack),
       i = t ? "Model pack" : "Model",
-      s = !A.savedSnap || _mSnap() !== A.savedSnap || !!A.renamedPkg || !!A.importPack;
+      s = !A.savedSnap || _mSnap() !== A.savedSnap || !!A.importPack || __REN().has(String(__pkKey()).toLowerCase());
     ((n.textContent = s ? `${i} has unsaved changes` : `${i} is up to date`),
       n.classList.toggle("dirty", s),
       n.classList.toggle("clean", !s));
@@ -26452,19 +26621,52 @@ void main() {
     },
     { passive: !0 },
   );
-  document.addEventListener("keydown", (ev) => {
-    let d = ee("kdrop");
-    if (d.classList.contains("hidden") || ev.ctrlKey || ev.altKey || ev.metaKey || ev.key.length !== 1 || !/[a-z0-9]/i.test(ev.key)) return;
-    let k = ev.key.toLowerCase(),
-      hits = [...d.children].filter((x) => !x.classList.contains("dis") && x.textContent.trim().toLowerCase().startsWith(k));
-    if (!hits.length) return;
-    ev.preventDefault();
-    let at = hits.indexOf(d._kb),
-      it = hits[at >= 0 && d._kbKey === k ? (at + 1) % hits.length : 0];
-    ((d._kb = it), (d._kbKey = k));
-    (d.querySelectorAll(".kbd").forEach((x) => x.classList.remove("kbd")), it.classList.add("kbd"), (d.scrollTop = it.offsetTop - 1));
-    d.owner && d.owner.id === "eSleeveSel" && __peekSleeve(it.dataset.v);
-  });
+  // a letter goes to the next entry that starts with it: in the open menu (Enter picks it, Esc closes), else in the card list
+  // under the mouse (or the one clicked last)
+  function __nextWith(list, cur, text, key) {
+    let hits = list.filter((x) => text(x).trim().toLowerCase().startsWith(key));
+    return hits[(hits.indexOf(cur) + 1) % hits.length];
+  }
+  var __cardBox = null;
+  ["mousemove", "mousedown"].forEach((k) =>
+    document.addEventListener(k, (ev) => (__cardBox = (ev.target.closest && ev.target.closest("#cMods, #cPick, #collAll, #collIn")) || (k === "mousedown" ? null : __cardBox)), { capture: !0, passive: !0 }),
+  );
+  window.addEventListener(
+    "keydown",
+    (ev) => {
+      if (ev.ctrlKey || ev.altKey || ev.metaKey) return;
+      let d = ee("kdrop"),
+        open = !d.classList.contains("hidden"),
+        letter = ev.key.length === 1 && /[a-z0-9]/i.test(ev.key) && ev.key.toLowerCase(),
+        eat = () => (ev.preventDefault(), ev.stopPropagation());
+      if (open) {
+        let kb = d.querySelector(".kbd");
+        if (ev.key === "Escape") return (eat(), ta());
+        if (ev.key === "Enter") return (eat(), kb ? kb.click() : ta());
+        if (!letter) return;
+        eat();
+        let it = __nextWith([...d.children].filter((x) => !x.classList.contains("dis")), kb || d.querySelector(".cur"), (x) => x.textContent, letter);
+        if (!it) return;
+        (kb && kb.classList.remove("kbd"), it.classList.add("kbd"), (d.scrollTop = it.offsetTop - 1));
+        d.owner && d.owner.id === "eSleeveSel" && __peekSleeve(it.dataset.v);
+        return;
+      }
+      let f = document.activeElement;
+      if (!letter || A.tab !== "compile" || (f && !f.readOnly && (f.tagName === "TEXTAREA" || (f.tagName === "INPUT" && !/^(range|checkbox)$/.test(f.type))))) return;
+      let dlg = getComputedStyle(ee("kfDialog")).display !== "none",
+        box = [__cardBox, ee(dlg ? "collAll" : "cMods")].find((x) => x && x.isConnected && x.offsetParent && !!x.closest("#kfDialog") === dlg);
+      if (!box) return;
+      let cards = () => [...box.querySelectorAll(".utile:not(.add)")],
+        it = __nextWith(cards(), box.querySelector(".utile.sel"), (x) => x.querySelector(".un").textContent, letter);
+      if (!it) return;
+      eat();
+      let at = cards().indexOf(it);
+      it.click();                                            // selects it; the list is drawn again
+      let now = cards()[at];
+      now && now.scrollIntoView({ block: "nearest" });
+    },
+    !0,
+  );
   window.addEventListener("resize", ta);
   async function ul(n) {
     let e = await Ne("pick_file", "dds");
@@ -26514,7 +26716,6 @@ void main() {
         sel: 0,
         extraTex: {},
         savedSnap: null,
-        renamedPkg: !1,
         texPool: [],
         texGroups: {},
         tvDirty: new Set(),
@@ -26537,7 +26738,7 @@ void main() {
     A.loading = !0;
     try {
       let t = await Wv(n, e);
-      return (t && A.entry && !A.importPack && ((A.savedSnap = _mSnap()), (A.renamedPkg = !1), A.keepViewer || (A.tvDirty && A.tvDirty.clear(), (A.tvUtx = null), setTimeout(__tvPackLoad, 0))), t);
+      return (t && A.entry && !A.importPack && ((A.savedSnap = _mSnap()), A.keepViewer || (A.tvDirty && A.tvDirty.clear(), (A.tvUtx = null), setTimeout(__tvPackLoad, 0))), t);
     } finally {
       ((A.loading = !1), Gv(), _updDirty());
       try { A.psk && A.savedSnap && Hf(); } catch (e) {}
@@ -26599,9 +26800,9 @@ void main() {
     }
     return (pi(), Xt(), Rh(), ar(), setTimeout(() => If(), 200), Zf(), !0);
   }
-  async function Xv() {
+  async function Xv(from) {
     if (!A.psk) return;
-    let n = A.psk.path,
+    let n = from || A.psk.path,
       e = await Ne("source_exists", n);
     if (
       !e.exists &&
@@ -26638,6 +26839,15 @@ void main() {
       Zf(),
       xt(`Reimported ${ds(n)}: ${t.counts.faces.toLocaleString("en-US")} triangles, ${t.materials.length} material(s)`),
       _n && _n.setTime(r));
+    __meshNote();
+  }
+  // "Mesh Reimported!" above the character list; the animation is in index.html (#meshNote)
+  function __meshNote() {
+    let n = ee("meshNote");
+    if (!n) return;
+    n.className = "";
+    void n.offsetWidth;      // a second reimport starts it again
+    n.className = "show";
   }
   async function ra() {
     __preClear();
@@ -26646,6 +26856,7 @@ void main() {
       (() => {
         let ks = new Set(_l().order.map((x) => x.toLowerCase()));
         [...__ST().keys()].forEach((k) => ks.has(k) || __ST().delete(k));
+        A.cfg.kf_ok && [...__REN().keys()].forEach((k) => ks.has(k) || __REN().delete(k));
       })(),
       ar());
   }
@@ -26673,8 +26884,33 @@ void main() {
   function __withNewPacks(n) {
     A.newPacks = (A.newPacks || []).filter((v) => !n.has(v));
     A.newPacks.forEach((v) => n.set(v, []));      // stays in the list (and can be switched back to) until a character is saved into it or it is deleted
-    return { order: [...n.keys()].sort((t, i) => t.toLowerCase().localeCompare(i.toLowerCase())), members: n };
+    return { order: [...n.keys()].sort((t, i) => __shown(t).toLowerCase().localeCompare(__shown(i).toLowerCase())), members: n };
   }
+  // renamed packs: only the shown name changes until the pack is saved. Everything inside keeps using the file's real name
+  function __REN() {
+    return A.renames || (A.renames = new Map());
+  }
+  var __shown = (p) => __REN().get(String(p || "").toLowerCase()) || p;
+  // renames the file and what names it; returns an error text or null. The caller opens the pack again
+  async function __applyRename(p) {
+    let to = __REN().get(String(p || "").toLowerCase());
+    if (!to) return null;
+    let r = await Ne("ukx_rename", p, to);
+    if (r.error) return r.error;
+    A.busy = !0;
+    cs();
+    let j = await __bgJob("Renaming");
+    A.busy = !1;
+    if (!j.ok) return cs(), j.cancelled ? "Renaming was cancelled." : j.why;
+    xt(`Renamed ${p}.ukx -> ${to}.ukx`);
+    __REN().delete(p.toLowerCase());
+    A.entry && ia(A.entry).toLowerCase() === p.toLowerCase() && (A.entry = Object.assign({}, A.entry, { mesh: to + "." + A.entry.mesh.split(".")[1] }));
+    A.psk && (A.psk.path = A.psk.path.replace("\\" + p + ".ukx|", "\\" + to + ".ukx|"));
+    await ra();
+    cs();
+    return null;
+  }
+  var __notRenamed = (p, why) => Tt("Not renamed", `<div class="e">${Ve(why)}</div><div class="small">${Ve(p)} keeps its name for now. Save again to retry.</div>`, [{ label: "OK", primary: !0 }]);
   var __packName = (v) => (/_A$/i.test(v) ? v : v + "_A"),
     __isNewPack = (p) => !!p && (A.newPacks || []).includes(p),
     __curPack = () => A.pack || A.importPack || A.emptyPack || (A.entry ? ia(A.entry) : null);
@@ -26698,7 +26934,7 @@ void main() {
       (v) => {
         if (!/^[A-Za-z]/.test(v)) return "Start with a letter.";
         let low = __packName(v).toLowerCase();
-        return _l().order.some((x) => x.toLowerCase() === low) ? __packName(v) + " already exists." : "";
+        return _l().order.some((x) => x.toLowerCase() === low || __shown(x).toLowerCase() === low) ? __packName(v) + " already exists." : "";
       },
       (v) => ((A.newPacks = A.newPacks || []).push(__packName(v)), __emptyPack(__packName(v))),
     );
@@ -26721,7 +26957,7 @@ void main() {
   var qv = (n, e) => Qe.list.find((t) => t.mesh.toLowerCase() === `${n}.${e}`.toLowerCase());
 
   // ===== unsaved character packs stay in the session =====
-  var __SF = ["waitSeq", "psk", "slots", "extras", "thumbs", "portraitTex", "sel", "extraTex", "savedSnap", "renamedPkg", "texPool", "texGroups", "tvDirty", "tvHidden", "tvUtx", "texNames", "tvGroups", "tvSel", "portraitSrc", "sleevesCustom", "dupKeep", "dupLoc", "dupRef", "customSleeves", "sleeveRef", "texFrom", "tvGroupsFor", "tvOther", "texRev", "entry", "importPack"];
+  var __SF = ["waitSeq", "psk", "slots", "extras", "thumbs", "portraitTex", "sel", "extraTex", "savedSnap", "texPool", "texGroups", "tvDirty", "tvHidden", "tvUtx", "texNames", "tvGroups", "tvSel", "portraitSrc", "sleevesCustom", "dupKeep", "dupLoc", "dupRef", "customSleeves", "sleeveRef", "texFrom", "tvGroupsFor", "tvOther", "texRev", "entry", "importPack"];
   function __ST() {
     return A.stash || (A.stash = new Map());
   }
@@ -26729,7 +26965,7 @@ void main() {
     return A.importPack || (A.entry ? ia(A.entry) : null);
   }
   function __curDirty() {
-    return !!(A.psk && __pkKey() && (!A.savedSnap || _mSnap() !== A.savedSnap || A.renamedPkg || A.importPack));
+    return !!(A.psk && __pkKey() && (!A.savedSnap || _mSnap() !== A.savedSnap || A.importPack));
   }
   function __snap() {
     let k = __pkKey();
@@ -26738,6 +26974,49 @@ void main() {
     __SF.forEach((f) => (st[f] = A[f]));
     return st;
   }
+  // closing the window (kf_character_tool.py asks this first): true = something is unsaved and the question is on screen
+  var __quitAsking = !1;
+  // the model files with unsaved work: {file name: [characters]}
+  function __mUnsaved() {
+    let out = new Map(),
+      add = (pack, ch) => {
+        let file = pack ? pack + ".ukx" : ch,
+          l = out.get(file) || (out.set(file, []), out.get(file));
+        pack && ch && !l.includes(ch) && l.push(ch);
+      };
+    let cur = !!A.psk && !A.locked && (!A.savedSnap || _mSnap() !== A.savedSnap || !!A.importPack);
+    (cur || (A.tvDirty && A.tvDirty.size)) && add(__pkKey(), ee("charname").value.trim());
+    __ST().forEach((st) => add(st.pack, st.name));
+    Object.entries(A.queue || {}).forEach(([key, q]) => q.forEach((w) => add(w.pack || key, w.name)));
+    _l().order.forEach((p) => __REN().has(p.toLowerCase()) && out.set(`${p}.ukx: renamed to ${__shown(p)}.ukx`, []));
+    return out;
+  }
+  window.__quitCheck = () => {
+    if (__quitAsking) return !0;
+    let models = [...__mUnsaved()].map(([f, chs]) => f + (chs.length ? " (" + chs.join(", ") + ")" : "")),
+      voices = window.__vUnsaved ? window.__vUnsaved() : [],
+      upls = window.__cUnsaved ? window.__cUnsaved() : [];
+    if (!(models.length || voices.length || upls.length)) return !1;
+    let list = [...models, ...voices, ...upls].map((f) => `<div class="w">${Ve(f)}</div>`).join("");
+    // a dialog that is already open comes back if the user stays
+    let dlg = ee("kfDialog"),
+      parts = [ee("kdTitle"), ee("kdBody"), ee("kdBtns")],
+      held = dlg.style.display === "block" ? parts.map((p) => [...p.childNodes]) : null,
+      single = ee("kdBtns").classList.contains("single");
+    held && parts.forEach((p) => (p.innerHTML = ""));
+    __quitAsking = !0;
+    Tt("", `<div style="max-height:40vh;overflow:auto;overflow-wrap:anywhere">${list}</div><div>You have unsaved changes. Are you sure you want to quit?</div>`, [
+      {
+        label: "CANCEL",
+        onClick: () => {
+          __quitAsking = !1;
+          held && (parts.forEach((p, i) => p.replaceChildren(...held[i])), ee("kdBtns").classList.toggle("single", single), (dlg.style.display = "block"));
+        },
+      },
+      { label: "CONFIRM", primary: !0, onClick: () => Ne("quit_app") },
+    ]);
+    return !0;
+  };
   function __markPacks() {
     let sel = ee("charSel");
     if (!sel) return;
@@ -26746,15 +27025,19 @@ void main() {
     [...sel.options].forEach((o) => {
       if (!o.value.startsWith("u:")) return;
       let p = o.value.slice(2).toLowerCase();
-      o.classList.toggle("warn", (!!k && k.toLowerCase() === p && cd) || __ST().has(p) || __queueOf(p).length > 0);
+      o.classList.toggle("warn", (!!k && k.toLowerCase() === p && cd) || __ST().has(p) || __REN().has(p) || __queueOf(p).length > 0);
     });
     let qd = !!__curPack() && __queueOf(__curPack()).length > 0;      // characters wait in the open pack, not saved yet
-    sel.classList.toggle("warn", cd || qd);
+    sel.classList.toggle("warn", cd || qd || __REN().has(String(k).toLowerCase()));
     let sub = ee("charSub");
     if (sub) {
       let cur = A.entry ? A.entry.mesh.split(".")[1] : null;
       [...sub.options].forEach((o) => o.classList.toggle("warn", o.value === "new" || o.value.startsWith("q:") || (cd && !A.importPack && !!cur && o.value === "m:" + cur)));
-      sub.classList.toggle("warn", cd || qd);
+      // a character outside any pack: yellow too while it differs from what was saved (a mesh imported again, say)
+      let solo = !k && !!A.psk && !A.locked && (!A.savedSnap || _mSnap() !== A.savedSnap);
+      let cur1 = [...sub.options].find((o) => o.value === "cur");
+      cur1 && cur1.classList.toggle("warn", solo);
+      sub.classList.toggle("warn", cd || qd || solo);
     }
   }
   function __restore(key, leaving) {
@@ -26780,7 +27063,7 @@ void main() {
       let iv = setInterval(async () => {
         let o = await Ne("poll");
         o.lines.forEach((l) => xt(l));
-        o.running || (clearInterval(iv), done(), (A.busy = !1), cs(), res(o.ok ? null : o.cancelled ? "Cancelled" : "Failed - see the Log tab"));
+        o.running || (clearInterval(iv), done(), (A.busy = !1), cs(), res(o.ok ? null : o.cancelled ? "Cancelled" : o.why || "Failed - see the Log tab"));
       }, 400);
     });
   }
@@ -26818,8 +27101,11 @@ void main() {
       if (err) return err;
       __queueOf(n).length = 0;
       (__intDone(job), await ra());
-      (A.importPack = null, await __keepTv(() => xl(n, t)));
-      return null;
+      let to = __shown(n);
+      A.importPack = null;
+      err = await __applyRename(n);
+      await __keepTv(() => xl(err ? n : to, t));
+      return err;
     }
     let n = {
         name: ee("charname").value.trim(),
@@ -26832,37 +27118,79 @@ void main() {
         portrait_ref: A.defaults.portrait && A.defaults.portrait.ref,
         sleeves_ref: A.sleevesCustom ? A.defaults.sleeves && A.defaults.sleeves.ref : A.sleeveRef || (A.defaults.sleeves && A.defaults.sleeves.ref),
         skip: __skipFlags(),
+        ukx_pkg: __ownUkx(ee("charname").value.trim()),
       },
       { errors: ce } = await Ne("check", n);
     if (ce.length) return ce[0];
     let err = await __runJob("create", n);
     if (err) return err;
-    ((A.savedSnap = _mSnap()), (A.renamedPkg = !1), A.tvDirty && A.tvDirty.clear(), (A.tvUtx = null), setTimeout(__tvPackLoad, 0), Rh(), await ra());
-    return null;
+    ((A.savedSnap = _mSnap()), A.tvDirty && A.tvDirty.clear(), (A.tvUtx = null), setTimeout(__tvPackLoad, 0), Rh(), await ra());
+    return await __renameOpen();
+  }
+  // a character whose .ukx was renamed is saved into that file, not into a new <Name>_A.ukx beside it
+  function __ownUkx(name) {
+    let e = A.entry,
+      low = (v) => String(v || "").toLowerCase();
+    return e && !e.in_u && !A.importPack && low(e.mesh.split(".")[1]) === low(name) && low((e.body || "").split(".")[0]) === low(name + "_T") ? ia(e) : null;
+  }
+  // the open pack was saved (or has nothing else to save): its new name is written and it is opened from there
+  async function __renameOpen() {
+    let p = __pkKey(),
+      to = __shown(p),
+      err = await __applyRename(p);
+    if (!err && to !== p && A.entry) await __keepTv(() => xl(to, A.entry.mesh.split(".")[1]));
+    return err;
   }
   async function __saveAll() {
     let names = [],
       bad = (nm, e) => Tt("Not saved", `<div class="e">${Ve(nm)}: ${Ve(e)}</div>`, [{ label: "OK", primary: !0 }]);
-    if (__curDirty()) {
-      let nm = __pkKey(),
-        err = await __saveQuiet();
+    if (__curDirty() || __REN().has(String(__pkKey()).toLowerCase())) {
+      let nm = __shown(__pkKey()),
+        err = await (__curDirty() || __queueOf(__pkKey()).length ? __saveQuiet() : __renameOpen());
       if (err) return bad(nm, err);
       names.push(nm);
     }
     let back = [__pkKey(), A.entry ? A.entry.mesh.split(".")[1] : null];
     for (let st of [...__ST().values()]) {
       await xl(st.pack, null);
-      let err = await __saveQuiet();
-      if (err) return bad(st.pack, err);
-      names.push(st.pack);
+      let nm = __shown(st.pack),
+        err = await __saveQuiet();
+      if (err) return bad(nm, err);
+      names.push(nm);
+    }
+    for (let p of _l().order.filter((x) => __REN().has(x.toLowerCase()))) {
+      let nm = __shown(p),
+        err = await __applyRename(p);
+      if (err) return bad(nm, err);
+      names.push(nm);
     }
     back[0] && back[1] && (await xl(back[0], back[1]));
     Tt(`${names.length} saved`, `<div class="small">${names.map(Ve).join("<br>")}</div>`, [{ label: "OK", primary: !0 }]);
   }
   function __saveEntry() {
-    let all = [...(__curDirty() ? [__pkKey()] : []), ...[...__ST().values()].map((x) => x.pack)];
-    if (all.length < 2) return Jv();
-    Tt("Save character packs", `<div class="small">${all.map(Ve).join("<br>")}</div>`, [{ label: "CANCEL" }, { label: "CURRENT", onClick: () => Jv() }, { label: "ALL", primary: !0, onClick: __saveAll }]);
+    let k = __pkKey(),
+      all = [...(__curDirty() ? [k] : []), ...[...__ST().values()].map((x) => x.pack)];
+    _l().order.forEach((p) => __REN().has(p.toLowerCase()) && (all.some((x) => x.toLowerCase() === p.toLowerCase()) || all.push(p)));
+    if (!all.length || (all.length === 1 && k && all[0].toLowerCase() === k.toLowerCase())) return __saveOpen();
+    Tt("Save character packs", `<div class="small">${all.map((p) => Ve(__shown(p))).join("<br>")}</div>`, [{ label: "CANCEL" }, { label: "CURRENT", onClick: () => __saveOpen() }, { label: "ALL", primary: !0, onClick: __saveAll }]);
+  }
+  // the open pack: when only its name changed there is nothing else to write
+  function __saveOpen() {
+    let p = __pkKey(),
+      to = __shown(p);
+    if (!p || to === p || __curDirty() || __queueOf(p).length || (A.tvDirty && A.tvDirty.size)) return Jv();
+    if (!A.cfg.kf_ok) return yl();
+    Tt(`Save ${to}?`, `<div class="w">${Ve(p)}.ukx is renamed to ${Ve(to)}.ukx, and the mods, collections and vanilla characters that use it are updated.</div>`, [
+      { label: "NO" },
+      {
+        label: "YES",
+        primary: !0,
+        onClick: async () => {
+          let err = await __renameOpen();
+          err ? __notRenamed(p, err) : Tt(`${to} saved`, `<div class="small">Animations\\${Ve(to)}.ukx</div>`, [{ label: "OK", primary: !0 }]);
+        },
+      },
+    ]);
   }
   async function xl(n, e) {
     let __k = __pkKey(),
@@ -26907,7 +27235,7 @@ void main() {
       a = A.entry ? A.entry.mesh.split(".")[1] : null;
     ((n.innerHTML =
       (!r && t ? `<option value="cur">${Ve(t)}</option>` : "") +
-      i.map((c) => `<option value="u:${Ve(c)}">${Ve(c)}</option>`).join("")),
+      i.map((c) => `<option value="u:${Ve(c)}">${Ve(__shown(c))}</option>`).join("")),
       (n.value = r && s.has(r) ? `u:${r}` : "cur"), r || t || (n.selectedIndex = -1));
     let o = r ? s.get(r) || [] : [],
       l = r && (o.length > 1 || A.importPack || (A.psk && __queueOf(r).length > 0));
@@ -26991,7 +27319,7 @@ void main() {
         : `<div>This will copy <b>${Ve(cur || "")}</b> to the character pack you select below.</div><div class="small" style="margin-top:8px">References are not changed: mods and .upl lines keep using the old file, not the new copy.</div>`;
     Tt(
       mode === "merge" ? "Merge " + pack : "Duplicate " + (cur || ""),
-      `${text}<div class="dgrid" style="margin-top:12px"><span class="lbl2">Character pack</span><select class="kcombo" id="kdPack">${targets.map((p) => `<option value="${Ve(p)}">${Ve(p)}</option>`).join("")}</select></div>`,
+      `${text}<div class="dgrid" style="margin-top:12px"><span class="lbl2">Character pack</span><select class="kcombo" id="kdPack">${targets.map((p) => `<option value="${Ve(p)}">${Ve(__shown(p))}</option>`).join("")}</select></div>`,
       [
         { label: "CANCEL" },
         {
@@ -27054,8 +27382,8 @@ void main() {
         { label: "OK", primary: !0 },
       ]);
     (Tt(
-      `Rename ${n}`,
-      `<input id="kdName" class="kname" value="${Ve(n)}" spellcheck="false"><div class="e small" id="kdNameErr"></div><div class="w small" style="margin-top:8px">You must save the character pack to keep the new name and recompile all client-side mods affected by the rename.</div>`,
+      `Rename ${__shown(n)}`,
+      `<input id="kdName" class="kname" value="${Ve(__shown(n))}" spellcheck="false"><div class="e small" id="kdNameErr"></div><div class="w small" style="margin-top:8px">The new name is written when you save the character pack. The mods, collections and vanilla characters that use it are updated then.</div>`,
       [
         { label: "CANCEL" },
         {
@@ -27071,19 +27399,18 @@ void main() {
               return;
             }
             if (s === n) {
-              Eh();
+              (__REN().delete(n.toLowerCase()), Eh(), ar(), _updDirty());      // its own name again: nothing to rename
               return;
             }
-            let r = await Ne("ukx_rename", n, s);
+            let low = s.toLowerCase(),
+              r = _l().order.some((x) => x !== n && __shown(x).toLowerCase() === low) ? { error: s + " already exists." } : await Ne("ukx_rename", n, s, !0);
             if (r.error) {
               ee("kdNameErr").textContent = r.error;
               return;
             }
-            (Eh(), xt(`Renamed ${n}.ukx -> ${s}.ukx`));
-            let a = A.entry && ia(A.entry).toLowerCase() === n.toLowerCase() ? A.entry.mesh.split(".")[1] : null,
-              o = A.importPack && A.importPack.toLowerCase() === n.toLowerCase();
-            (await ra(),
-              o ? ((A.importPack = s), ar(), (A.renamedPkg = !0), _updDirty()) : a && (await xl(s, a), (A.renamedPkg = !0), _updDirty()));
+            Eh();
+            __REN().set(n.toLowerCase(), s);
+            (ar(), _updDirty());
           },
         },
       ],
@@ -27128,7 +27455,7 @@ void main() {
             if (!r.ok)
               return Tt(
                 "Not saved",
-                '<div class="small">Nothing was changed - both pack files were put back. See the Log tab for why.</div>',
+                `${r.why ? `<div class="e">${Ve(r.why)}</div>` : ""}<div class="small">Nothing was changed - both pack files were put back.</div>`,
                 [{ label: "OK", primary: !0 }],
               );
             t();
@@ -27161,7 +27488,7 @@ void main() {
           `<div class="small">${Ve(mesh)} is in ${Ve(pack)}.ukx. System\\${Ve(from.name)}Mod.u and ${Ve(from.name)}ModSP.u use it${(r.slots || []).length ? "; " + r.slots.map(Ve).join(", ") + " now use it too" : ""}.</div>`,
           [{ label: "OK", primary: !0 }],
         )
-      : o.cancelled || Tt("Compile failed", '<div class="small">See the Log tab for what UCC said.</div>', [{ label: "OK", primary: !0 }]);
+      : o.cancelled || Tt("Compile failed", __whyFailed(o), [{ label: "OK", primary: !0 }]);
   }
   async function $v() {
     let fromU = A.fromU,
@@ -27188,8 +27515,8 @@ void main() {
       };
     __intJob(s);
     Tt(
-      `Save ${n}?`,
-      `<div class="cpk"><span>Animations</span><span>:</span><span>${Ve(n)}.ukx</span>
+      `Save ${__shown(n)}?`,
+      `<div class="cpk"><span>Animations</span><span>:</span><span>${Ve(__shown(n))}.ukx</span>
      <span>Textures</span><span>:</span><span>${s.internal ? "inside the .ukx" : Ve(i) + ".utx"}</span></div>
      <div class="w">${e ? (__isNewPack(n) ? `${Ve(n)} will be created with ${[...__queueOf(n).map((w) => w.name), t].map(Ve).join(", ")} in it.` : `${[...__queueOf(n).map((w) => w.name), t].map(Ve).join(", ")} will be added to this character pack.`) : (__queueOf(n).length ? `${__queueOf(n).map((w) => Ve(w.name)).join(", ")} will be added to this character pack. ` : "") + "Same packages are found in the same folder, overwrite?"}</div>`,
       [
@@ -27201,9 +27528,14 @@ void main() {
             let go = () =>
             $f("pack_save", s, async () => {
               __queueOf(n).length = 0;
-              (__intDone(s),
-                await ra(),
-                fromU ||
+              __intDone(s);
+              await ra();
+              A.importPack = null;
+              let was = n,
+                to = __shown(n),
+                err = await __applyRename(n);
+              err || (n = to);
+              (fromU ||
                 Tt(
                   `${n} saved`,
                   `<div class="small">${Ve(t)} ${e ? "was added to" : "was saved in"} ${Ve(n)}.ukx${s.internal ? "" : " and " + Ve(i) + ".utx"}.</div>`,
@@ -27212,6 +27544,7 @@ void main() {
                 (A.importPack = null, fromU && ((A.cfg.u_extracted = [...new Set([...(A.cfg.u_extracted || []), fromU.mesh.toLowerCase()])]), Ne("set_setting", "u_extracted", A.cfg.u_extracted), (A.fromU = null))),
                 await __keepTv(() => xl(n, t)),
                 s.internal && __tvPackLoad(),
+                err && __notRenamed(was, err),
                 fromU && (await __extractLink(fromU, n, t)));
             });
             let chain = () => {
@@ -27280,15 +27613,46 @@ void main() {
       t = (n.startsWith("kfmesh:") ? n.slice(7).split("|")[0] : n).split(/[\\/]/),
       i = t.pop();
   }
+  // a .psk named like a character that is already there is that character's mesh again: it is reimported, not added
+  async function __sameMesh(n, file) {
+    if (!/\.psk$/i.test(file)) return !1;
+    let stem = file.split(/[\\/]/).pop().slice(0, -4).toLowerCase(),
+      same = (s) => String(s || "").toLowerCase() === stem,
+      here = __pkKey(),
+      inN = !n || (here && here.toLowerCase() === n.toLowerCase()),
+      cur = () => !!A.psk && (same(ee("charname").value.trim()) || (!!A.entry && !A.importPack && same(A.entry.mesh.split(".")[1])));
+    if (!(inN && cur())) {
+      let { order, members } = _l(),
+        packs = n ? [n] : [here, ...order].filter(Boolean),
+        found = null;
+      for (let p of packs) {
+        let q = __queueOf(p.toLowerCase()).find((w) => same(w.name)),
+          m = (members.get(p) || []).find(same);
+        if (q || m) {
+          found = { p, q, m };
+          break;
+        }
+      }
+      if (!found) return !1;
+      found.q ? await __openWaiting(found.p, found.q.name) : await xl(found.p, found.m);
+      if (!cur()) return !0;      // it could not be opened: the message is on screen
+    }
+    if (A.locked) return !1;
+    xt(`${ee("charname").value.trim()} is already there: reimporting its mesh`);
+    await Xv(file);
+    (ar(), __markPacks(), _updDirty());
+    return !0;
+  }
   async function vl(n, dropped) {
     let key = n ? n.toLowerCase() : null,
       st = key ? __ST().get(key) : null;
-    if ((st && !st.importPack) || (key && __curDirty() && __pkKey().toLowerCase() === key && !A.importPack)) return __pkFail("Import", `${Ve(n)} has unsaved changes. Save it first.`);
     let e = dropped || (await Ne("pick_file", "psk"));
     if (!e) {
       ar();
       return;
     }
+    if (await __sameMesh(n, e)) return;
+    if ((st && !st.importPack) || (key && __curDirty() && __pkKey().toLowerCase() === key && !A.importPack)) return __pkFail("Import", `${Ve(n)} has unsaved changes. Save it first.`);
     // what is open and not saved is kept: in the pack's waiting list when it goes into the same pack, else in the stash
     let pend = __snap(),
       old = A.psk,
@@ -27434,8 +27798,23 @@ void main() {
     A.slots.forEach((sl) => (sl.cls === "Shader" ? __slotRefs(sl) : [sl.dds].filter(Boolean)).forEach((p) => u.add(p)));
     return u;
   }
+  // the Shader / Combiner a slot was saved as: the slot "Rem_Body_D" is Rem_Body_Shader in the package
+  // (same naming rule as slot_names in kf_charbuild.py)
+  function __savedMat(material) {
+    let sl = A.slots.find((x) => x.material === material),
+      u = A.tvUtx;
+    if (!sl || !u || u.pack !== __tvPackName() || (sl.cls !== "Shader" && sl.cls !== "Combiner")) return null;
+    let name = ee("charname").value.trim(),
+      base = material.replace(/_(Shader|D|Mat|Material|CMB)$/i, "").replace(/^(M|MI|Mat|MAT|Material)_/, "").replace(/[^A-Za-z0-9_]/g, "_"),
+      low = base.toLowerCase();
+    low.startsWith(name.toLowerCase() + "_") || low === name.toLowerCase() || (base = name + "_" + base);
+    let want = (base + (sl.cls === "Shader" ? "_Shader" : "_cmb")).toLowerCase(),
+      grp = __ownTex().grp,
+      hit = u.items.find((i) => i.cls !== "Texture" && (i.group || "") === grp && i.name.toLowerCase() === want);
+    return hit ? hit.name : null;
+  }
   function __texName(p) {
-    return p.startsWith("fmat:") ? (A.texNames && A.texNames[p]) || p.split(".").pop() : p.startsWith("mat:") ? p.slice(4) : (A.texNames && A.texNames[p]) || (p === A.cfg.mask_default ? "Template mask (Character_M)" : ds(p));
+    return p.startsWith("fmat:") ? (A.texNames && A.texNames[p]) || p.split(".").pop() : p.startsWith("mat:") ? __savedMat(p.slice(4)) || p.slice(4) : (A.texNames && A.texNames[p]) || (p === A.cfg.mask_default ? "Template mask (Character_M)" : ds(p));
   }
   function __savedObj() {
     if (!A.savedSnap) return null;
@@ -27479,7 +27858,7 @@ void main() {
   // what the last save already holds: unchanged textures / model are not written again
   function __skipFlags() {
     let so = __savedObj();
-    if (!so || !A.psk || A.importPack || A.renamedPkg || so.name !== ee("charname").value.trim()) return {};
+    if (!so || !A.psk || A.importPack || so.name !== ee("charname").value.trim()) return {};
     let sig = (o) => JSON.stringify({ r: o.texRev || 0, s: o.slots, p: o.extras && o.extras.portrait, v: o.sleevesCustom ? o.extras && o.extras.sleeves : null });
     return {
       utx: sig(so) === sig({ slots: A.slots.map(Uf), extras: A.extras, sleevesCustom: !!A.sleevesCustom, texRev: A.texRev }),
@@ -27543,7 +27922,7 @@ void main() {
   ((A.texGroups = A.texGroups || {}), (A.texNames = A.texNames || {}), (A.tvGroups = A.tvGroups || {}), (A.tvDirty = A.tvDirty || new Set()));
   function __detailTitle() {}
   function __openDetail(id) {
-    id !== undefined && ((A.sel = id), Xt());
+    id !== undefined && (id !== A.sel && ((__animPaused = !1), (__fpPaused = !1)), (A.sel = id), Xt());      // another slot: animations play again
   }
   // where a texture lives in the viewer: package > group
   function __tvPackName() {
@@ -27631,7 +28010,7 @@ void main() {
     if (!u || u.pack !== __tvPackName()) return [];
     let have = new Set(A.texPool || []),
       own = __ownTex(),
-      mine = new Set(A.slots.map((a) => a.material)),
+      mine = new Set(A.slots.flatMap((a) => [a.material, __savedMat(a.material)])),      // a slot already has its tile
       mineTex = [...have, A.extras.portrait, A.sleevesCustom ? A.extras.sleeves : null].filter(Boolean),
       sigAll = new Set(mineTex.map((p) => (__texLoc(p).grp + "/" + __texName(p)).toLowerCase())),
       sigName = new Set(mineTex.map((p) => __texName(p).toLowerCase()));
@@ -27739,8 +28118,12 @@ void main() {
       full = new Set(M.items.map((p) => ((l) => l.pkg + "/" + l.grp)(__texLoc(p)))),
       tree = "",
       // not saved yet: the package of a new pack, and the folder of a character that is not saved (yellow, like the rest)
-      newPkg = (p) => !!A.importPack && p === M.own.pkg && (A.newPacks || []).includes(A.importPack),
-      newGrp = (p, g) => !!A.importPack && p === M.own.pkg && g === M.own.grp;
+      // yellow as well: a package / folder holding a texture that is edited and not saved, or had one deleted
+      changed = new Set(
+        [...M.items.filter(__tvUnsaved), ...[...(A.tvHidden || [])].filter((k) => ((A.tvUtx && A.tvUtx.items) || []).some((i) => i.key === k))].flatMap((q) => ((l) => [l.pkg, l.pkg + "/" + l.grp])(__texLoc(q))),
+      ),
+      newPkg = (p) => changed.has(p) || (!!A.importPack && p === M.own.pkg && (A.newPacks || []).includes(A.importPack)),
+      newGrp = (p, g) => changed.has(p + "/" + g) || (!!A.importPack && p === M.own.pkg && g === M.own.grp);
     M.order.forEach((p) => {
       let shut = (A.tvShut || {})[p];
       tree += `<div class="tn pkg${newPkg(p) ? " mod" : ""}${sel.pkg === p && !sel.grp ? " sel" : ""}" data-pkg="${Ve(p)}" data-grp=""><span class="tri" data-pkg="${Ve(p)}">${shut ? "&#9654;" : "&#9660;"}</span>${Ve(p)}</div>`;
@@ -28087,7 +28470,8 @@ void main() {
   }
   // Reimport: the picture file this texture was made from (remembered at save) is read again; it replaces the texture wherever the open model uses it,
   // and is written into the .utx when the model is saved. A missing file is asked for.
-  async function __tvReimport(p) {
+  // where the open model uses a texture: [slot key, slot number], and whether it is its portrait / sleeves
+  function __tvUses(p) {
     let same = (a, b) => a && b && String(a).toLowerCase() === String(b).toLowerCase(),
       uses = [];
     A.slots.forEach((sl, i) => {
@@ -28097,7 +28481,81 @@ void main() {
     });
     let port = same(A.extras.portrait, p),
       sleeves = A.sleevesCustom && same(A.extras.sleeves, p);
-    if (!uses.length && !port && !sleeves)
+    return { uses, port, sleeves, any: !!(uses.length || port || sleeves) };
+  }
+  // the open model takes `src` wherever it used the texture p
+  async function __tvReplace(p, src) {
+    let { uses, port, sleeves } = __tvUses(p);
+    A.tvDirty.add(src);
+    A.texPool = A.texPool || [];
+    A.texPool.includes(src) || A.texPool.push(src);
+    for (let [k, i] of uses) {
+      if (k === "dds") await __setDiffuse(i, src);
+      else A.slots[i].shader[k] = src;
+    }
+    if (port) await __portraitImport(src);
+    if (sleeves) await gl("sleeves", src);
+    (pi(), Xt());
+  }
+  // Properties: name, size, format (can be changed) and path of one texture
+  async function __tvProps(p) {
+    let i = await Ne("dds_info", p),
+      picture = /\.(png|jpe?g|tga|bmp|tiff?|gif)$/i.test(p),
+      can = !i.error && (picture || __tvUses(p).any),
+      row = (label, v) => `<div style="display:grid;grid-template-columns:110px minmax(0,1fr);gap:8px;align-items:center;text-align:left"><span class="small">${label}</span><div style="overflow-wrap:anywhere">${v}</div></div>`,
+      pick = `<select class="kcombo" id="tvFmt" ${can ? "" : "disabled"}>${["DXT1", "DXT3", "DXT5"].map((f) => `<option ${f === i.fmt ? "selected" : ""}>${f}</option>`).join("")}</select>`;
+    Tt(
+      "Properties",
+      '<div style="width:690px;max-width:100%;margin:0 auto">' +      // the rows sit in the middle of the dialog
+        row("Name", Ve(__texName(p))) +
+        row("Resolution", i.error ? "-" : i.w + " x " + i.h) +
+        row("Format", i.error ? "-" : pick) +
+        row("Path", `<div id="tvPath" style="white-space:nowrap;overflow:hidden">${Ve(pv(p))}</div>`) +
+        (can || i.error ? "" : '<div class="small w">The open model does not use this texture, so its format can\'t be changed.</div>') +
+        "</div>",
+      can
+        ? [{ label: "CANCEL" }, { label: "OK", primary: !0, onClick: () => __tvSetFormat(p, ee("tvFmt").value, i.fmt) }]
+        : [{ label: "OK", primary: !0 }],
+    );
+    // the path stays on one line: its text gets smaller until it fits (a very long one wraps at the smallest size)
+    let path = ee("tvPath"),
+      size = path && parseFloat(getComputedStyle(path).fontSize);
+    while (path && path.scrollWidth > path.clientWidth && size > 12) path.style.fontSize = --size + "px";
+    path && path.scrollWidth > path.clientWidth && (path.style.whiteSpace = "normal");
+  }
+  async function __tvSetFormat(p, fmt, was) {
+    if (fmt === was) return;
+    let r = await Ne("tex_format_set", p, fmt);
+    if (r.error) return xt("! " + r.error);
+    let src = r.path;
+    if (src === p && /^kfgame:/i.test(p)) return (await __tvRefresh(p), void xt(`${__texName(p)}: ${was} -> ${fmt} (written when you save)`));
+    for (let k of [p, src]) (__infoCache.delete(k), __tvThumbs.delete(k), __dragTex.delete(k));
+    // the same path with new content: the slots showing it load it again
+    for (let sl of A.slots) {
+      if (sl.dds !== src) continue;
+      let tex = await Vn(src);
+      (sl.tex && sl.tex.dispose(), Object.assign(sl, { tex, thumb: Gn(tex) }));
+    }
+    await __tvReplace(p, src);
+    xt(`${__texName(src)}: ${was} -> ${fmt} (written when you save)`);
+  }
+  // a saved texture got a new picture under the same path: everything showing it loads it again
+  async function __tvRefresh(p) {
+    A.ddsCache.delete(p.toLowerCase());
+    for (let m of [__infoCache, __tvThumbs, __dragTex, nl, ea]) m.delete(p);      // nl / ea: the small pictures in the lists
+    for (let sl of A.slots) {
+      if (sl.dds !== p) continue;
+      let tex = await Vn(p);
+      (sl.tex && sl.tex.dispose(), Object.assign(sl, { tex, thumb: Gn(tex) }));
+    }
+    for (let k of ["portrait", "sleeves"]) A.extras[k] === p && (await gl(k, p));
+    (A.texOver = A.texOver || new Set()).add(p);
+    ((A.texRev = (A.texRev || 0) + 1), A.tvDirty.add(p));
+    (pi(), Xt());
+  }
+  async function __tvReimport(p) {
+    let { any } = __tvUses(p);
+    if (!any)
       return Tt("Cannot reimport", '<div class="small">This texture is not used by the open model.</div>', [{ label: "OK", primary: !0 }]);
     let r = await Ne("tex_source", p),
       src = r && r.exists ? r.path : null;
@@ -28106,17 +28564,13 @@ void main() {
       if (!src) return;
       await Ne("tex_source_set", p, src);
     }
-    A.tvDirty.add(src);
-    A.texPool = A.texPool || [];
-    A.texPool.includes(src) || A.texPool.push(src);
     xt(`Reimport ${__texName(p)} from ${src}`);
-    for (let [k, i] of uses) {
-      if (k === "dds") await __setDiffuse(i, src);
-      else A.slots[i].shader[k] = src;
-    }
-    if (port) await __portraitImport(src);
-    if (sleeves) await gl("sleeves", src);
-    (pi(), Xt());
+    // a saved texture keeps its name; only a portrait picture that still needs cropping is taken as a new image
+    let s = /^kfgame:/i.test(p) && __tvUses(p).port ? await Ne("image_source", src) : null;
+    if (!/^kfgame:/i.test(p) || (s && s.w * 2 !== s.h)) return __tvReplace(p, src);
+    let o = await Ne("tex_override", p, src);
+    if (o.error) return Tt("Cannot reimport", `<div class="e">${Ve(o.error)}</div>`, [{ label: "OK", primary: !0 }]);
+    await __tvRefresh(p);
   }
   // dragging a texture / shader over the 3D model previews it on the mesh under the cursor; letting go assigns it
   var __dragTex = new Map(),
@@ -28190,6 +28644,33 @@ void main() {
   }
   // textures dragged in from the disk
   var __imgExt = /\.(dds|png|jpe?g|tga|tiff?|bmp|gif)$/i;
+  // a picture named like a texture that is already there takes its place (whatever that one's file type) instead of adding a copy
+  async function __overwriteTexture(file) {
+    let stem = (s) => String(s || "").split(/[\\/]/).pop().replace(__imgExt, "").replace(/[^A-Za-z0-9_]/g, "_").toLowerCase(),
+      want = stem(file),
+      M = __tvModel(),
+      grp = (A.tvSel && A.tvSel.pkg === M.own.pkg && A.tvSel.grp) || M.own.grp,
+      hits = M.items.filter((p) => !__isMat(p) && p !== file && p !== A.cfg.mask_default && stem(__texName(p)) === want),
+      old = hits.find((p) => __texLoc(p).grp === grp) || hits.find((p) => __texLoc(p).grp === M.own.grp) || hits[0];
+    if (!old) return !1;
+    let saved = /^kfgame:/i.test(old),
+      crop = saved && __tvUses(old).port ? await Ne("image_source", file) : null;      // a portrait that still needs cropping goes the crop way
+    if (saved && !(crop && crop.w * 2 !== crop.h)) {
+      let o = await Ne("tex_override", old, file);
+      if (o.error) return (xt("! " + o.error), !0);
+      await Ne("tex_source_set", old, file);
+      await __tvRefresh(old);
+    } else {
+      let g = __texLoc(old).grp;
+      await __tvReplace(old, file);
+      (A.texGroups[file] = g), (A.texPool = A.texPool.filter((p) => p !== old)), A.tvDirty.delete(old), Xt();
+    }
+    xt(`${__texName(old)} is overwritten with ${file} (written when you save)`);
+    return !0;
+  }
+  async function __importOrOverwrite(paths) {
+    for (let p of paths || []) __imgExt.test(p) && ((await __overwriteTexture(p)) || __importTextures([p]));
+  }
   function __importTextures(paths) {
     let M = __tvModel(),
       grp = A.tvSel && A.tvSel.pkg === M.own.pkg ? A.tvSel.grp || M.own.grp : M.own.grp,
@@ -28228,13 +28709,13 @@ void main() {
   function __dropOnProp(ps, key) {
     let sel = ps && ps.querySelector("select.tsel");
     if (!sel || __isMat(key)) return;
-    A.tvDirty.add(key);
+    sel.dataset.p !== "portrait" && A.tvDirty.add(key);
     [...sel.options].some((o) => o.value === key) || sel.add(new Option(__texName(key), key));
     sel.value = key;
     sel.onchange && sel.onchange();
   }
   function __dropOnRow(id, key) {
-    if (id === "portrait" || id === "sleeves") return __isMat(key) ? void 0 : (A.tvDirty.add(key), __openDetail(id), __setExtra(id, key));
+    if (id === "portrait" || id === "sleeves") return __isMat(key) ? void 0 : (id !== "portrait" && A.tvDirty.add(key), __openDetail(id), __setExtra(id, key));
     A.slots[+id] && __dropOnSlot(+id, key);
   }
   function __dropFromDisk(paths, x, y) {
@@ -28248,6 +28729,7 @@ void main() {
     let imgs = (paths || []).filter((p) => __imgExt.test(p)),
       t = window.__tvOver ? { kind: "viewer" } : __dropTarget(x, y);
     if (!imgs.length || !t) return;
+    if (t.kind === "viewer") return void __importOrOverwrite(imgs);
     __importTextures(imgs);
     t.kind === "mesh" ? __dropOnSlot(t.id, imgs[0]) : t.kind === "prop" ? __dropOnProp(t.el, imgs[0]) : t.kind === "row" && __dropOnRow(t.id, imgs[0]);
   }
@@ -28289,7 +28771,7 @@ void main() {
     }));
   async function __tvPickImport() {
     let p = await Ne("pick_file", "dds");
-    p && __importTextures([p]);
+    p && (await __importOrOverwrite([p]));
   }
   // mouse: select, box select, drag to a folder, right click, open folder
   (function () {
@@ -28442,6 +28924,7 @@ void main() {
           mats = sel.filter((x) => __isMat(x));
         if (!texs.length && !mats.length) return;
         return Bv(ev.clientX, ev.clientY, [
+          ...(sel.length === 1 && texs.length === 1 ? [["Properties", () => __tvProps(texs[0])]] : []),
           ...(sel.length === 1 && texs.length === 1 && __texLoc(texs[0]).own ? [["Reimport", () => __tvReimport(texs[0])]] : []),
           ...(texs.length ? [[texs.length > 1 ? "Export " + texs.length + " textures" : "Export", () => __tvExport(texs)]] : []),
           ...(sel.length === 1 ? [["Rename", () => (__isMat(sel[0]) ? __tvRenameMat(sel[0]) : __tvRenameTex(sel[0]))]] : []),
@@ -28616,7 +29099,7 @@ void main() {
     stashed && stashed.importPack && (__queueOf(key).push(stashed), __ST().delete(key));
     pend && (pend.key === key ? __queueOf(key).push(pend) : __ST().set(pend.key, pend));
     (A.tvDirty && A.tvDirty.clear(), (A.tvUtx = null));
-    Object.assign(A, { entry: null, importPack: dst, dupKeep: !0, savedSnap: null, renamedPkg: !1 });
+    Object.assign(A, { entry: null, importPack: dst, dupKeep: !0, savedSnap: null });
     ee("charname").value = ch;
     // where the Texture Viewer shows what the copy uses
     let own = __ownTex(),
@@ -28701,7 +29184,7 @@ void main() {
     let dt = A.cfg.dup_texture !== !1;
     Tt(
       `${merge ? "Merge" : "Duplicate"} ${Ve(ch)} to :`,
-      `<div style="width:390px;margin:6px auto 0"><select class="kcombo" id="kdPack">${targets.map((p) => `<option value="${Ve(p)}">${Ve(p)}</option>`).join("")}</select></div>${merge ? "" : `<div id="kdDupRow" style="width:390px;margin:12px auto 0;display:flex;align-items:center;gap:8px" data-tip="When ticked, textures used by this character will get duplicated to the target location. If unticked, it still uses texture on the old .utx"><input type="checkbox" id="kdDupTex"${dt ? " checked" : ""}><label for="kdDupTex" class="lbl2">Duplicate texture</label></div>`}`,
+      `<div style="width:390px;margin:6px auto 0"><select class="kcombo" id="kdPack">${targets.map((p) => `<option value="${Ve(p)}">${Ve(__shown(p))}</option>`).join("")}</select></div>${merge ? "" : `<div id="kdDupRow" style="width:390px;margin:12px auto 0;display:flex;align-items:center;gap:8px" data-tip="When ticked, textures used by this character will get duplicated to the target location. If unticked, it still uses texture on the old .utx"><input type="checkbox" id="kdDupTex"${dt ? " checked" : ""}><label for="kdDupTex" class="lbl2">Duplicate texture</label></div>`}`,
       [
         { label: "CANCEL" },
         {
@@ -29019,19 +29502,24 @@ void main() {
       img.src = "data:image/png;base64," + src.data;
     });
   }
+  // the crop is named <MeshName>_Portrait, then _Portrait1, 2 ... when that name is taken
   async function __portraitCrop(src) {
     let url = await __cropDialog(src);
     if (!url) return;
-    let r = await Ne("store_crop", url.split(",")[1]);
+    let mesh = (A.entry && !A.importPack && A.entry.mesh ? A.entry.mesh.split(".")[1] : ee("charname").value.trim()) || "Character",
+      taken = [...((A.tvUtx && A.tvUtx.items) || []).map((i) => i.name), ...[...(A.texPool || []), A.extras.portrait, A.defaults.portrait && A.defaults.portrait.dds].filter(Boolean).map(__texName)];
+    let r = await Ne("store_crop", url.split(",")[1], mesh.replace(/[^A-Za-z0-9_]/g, "_") + "_Portrait", taken);
     if (r.error) return Tt("Cannot crop", `<div class="e">${Ve(r.error)}</div>`, [{ label: "OK", primary: !0 }]);
-    ((src.out = r.path), await gl("portrait", r.path));
+    ((src.out = r.path), A.tvDirty.add(r.path), await gl("portrait", r.path));
   }
   async function __portraitImport(path) {
     let src = await Ne("image_source", path);
     if (src.error) return Tt("Cannot use this picture", `<div class="e">${Ve(src.error)}</div>`, [{ label: "OK", primary: !0 }]);
+    let before = A.portraitSrc;
     A.portraitSrc = Object.assign(src, { path, out: null, box: null });
-    if (src.w * 2 === src.h) return gl("portrait", path);          // already 1:2: used as it is
+    if (src.w * 2 === src.h) return (A.tvDirty.add(path), gl("portrait", path));          // already 1:2: used as it is
     await __portraitCrop(A.portraitSrc);
+    A.portraitSrc && A.portraitSrc.path === path && !A.portraitSrc.out && ((A.portraitSrc = before), Xt());      // cancelled: the old portrait stays, in the lists too
   }
   async function __cropCurrent() {
     let s = A.portraitSrc && A.portraitSrc.out && A.portraitSrc.out === A.extras.portrait ? A.portraitSrc : null;
@@ -29055,13 +29543,13 @@ void main() {
       }, 1000);
     let closer = () => {
       clearTimeout(timer);
-      shown && (ee("kdTitle").textContent === (title || "Saving...") || /^Compiling\.\.\./.test(ee("kdTitle").textContent)) && Eh();
+      shown && (ee("kdTitle").textContent === (title || "Saving...") || /\.\.\. \d+%$/.test(ee("kdTitle").textContent)) && Eh();
     };
     // while a compile runs the box says "Compiling... 40%" and which file is being written (the Cancel button stays)
-    closer.show = (p, t) => {
+    closer.show = (p, t, what) => {
       clearTimeout(timer);
       shown || ((shown = !0), Tt(title || "Saving...", "", [{ label: "CANCEL", primary: !0, keepOpen: !0, onClick: () => { Ne("cancel"); } }]));
-      ee("kdTitle").textContent = `Compiling... ${p}%`;
+      ee("kdTitle").textContent = `${what || "Compiling"}... ${p}%`;
       ee("kdBody").innerHTML = `<div>${Ve(t)}</div>`;
     };
     return closer;
@@ -29148,7 +29636,8 @@ void main() {
         pad = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0),
         t = g.querySelector(".utile"),
         un = t && t.querySelector(".un"),
-        label = un && un.offsetHeight ? un.offsetHeight : g.__label || 17,         // measured from the caption, never from the tile itself: that depends on the width and made the grid shake
+        label = un && un.offsetHeight ? un.offsetHeight + (parseFloat(un.style.marginTop) || 0) : g.__label || 17,          // a wrapped name grows up over the picture
+               // measured from the caption, never from the tile itself: that depends on the width and made the grid shake
         bd = t ? (parseFloat(getComputedStyle(t).borderTopWidth) || 0) * 2 : 0,
         cols = COLS[g.id],
         padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0),
@@ -29322,6 +29811,7 @@ void main() {
           ? A.defaults.sleeves && A.defaults.sleeves.ref
           : A.sleeveRef || (A.defaults.sleeves && A.defaults.sleeves.ref),
         skip: __skipFlags(),
+        ukx_pkg: __ownUkx(ee("charname").value.trim()),
       },
       { errors: e, warnings: t } = await Ne("check", n);
     if (e.length)
@@ -29330,24 +29820,30 @@ void main() {
         ((A.busy = !0), cs(), xt(`=== ${ee("btnCreate").textContent}: ${n.name} ===`), await Ne("create", n));
         let __done = window.__saving();
         let a = setInterval(async () => {
-          let o = await Ne("poll");
+          let o = await Ne("poll"),
+            p0, to, err;
           (o.lines.forEach((l) => xt(l)),
             o.running ||
               (clearInterval(a),
               __done(),
               (A.busy = !1),
               o.cancelled && xt("Saving cancelled - nothing was changed"),
-              o.ok && ((A.savedSnap = _mSnap()), (A.renamedPkg = !1), A.tvDirty && A.tvDirty.clear(), ((A.tvUtx = null), setTimeout(__tvPackLoad, 0))),
+              o.ok && ((A.savedSnap = _mSnap()), A.tvDirty && A.tvDirty.clear(), ((A.tvUtx = null), setTimeout(__tvPackLoad, 0))),
               Hf(),
               cs(),
               Rh(),
-              ra(),
+              await ra(),
+              (p0 = __pkKey()),
+              (to = __shown(p0)),
+              (err = o.ok ? await __renameOpen() : null),
               o.cancelled
                 ? 0
+                : err
+                ? __notRenamed(p0, err)
                 : o.ok
                 ? Tt(
                     `${n.name} saved`,
-                    `<div class="small">${Ve(n.name)}_A.ukx and ${Ve(n.name)}_T.utx are in your Killing Floor folder.</div>`,
+                    `<div class="small">${Ve(to && to !== p0 ? to : n.ukx_pkg || n.name + "_A")}.ukx and ${Ve(n.name)}_T.utx are in your Killing Floor folder.</div>`,
                     [{ label: "OK", primary: !0 }],
                   )
                 : (xt("FAILED - see the Log tab", "err"), or("log"))));
@@ -29358,7 +29854,7 @@ void main() {
     let r = s.ukx || s.utx;
     Tt(
       `Create ${n.name}?`,
-      `<div class="cpk"><span>Animations</span><span>:</span><span>${Ve(n.name)}_A.ukx</span>
+      `<div class="cpk"><span>Animations</span><span>:</span><span>${Ve(__shown(n.ukx_pkg || n.name + "_A"))}.ukx</span>
        <span>Textures</span><span>:</span><span>${Ve(n.name)}_T.utx</span></div>` +
         (r ? '<div class="w">Same packages are found in the same folder, overwrite?</div>' : ""),
       [{ label: "NO" }, { label: "YES", primary: !0, onClick: i }],
@@ -29506,20 +30002,34 @@ void main() {
   ee("charname").oninput = () => {
     (Hf(), cs(), Rh());
   };
+  // Space on the Model tab pauses / resumes what the 3D View shows: the model's animation, or the first person arms'
+  var __animPaused = !1,
+    __fpPaused = !1;
+  ["fpWep", "fpAn"].forEach((id) => ee(id) && ee(id).addEventListener("change", () => (__fpPaused = !1)));      // a new choice plays
+  window.addEventListener(
+    "keydown",
+    (ev) => {
+      let fp = !!se.big || A.view === "sleeves",
+        f = document.activeElement;
+      if (ev.code !== "Space" || ev.ctrlKey || ev.altKey || ev.metaKey || A.tab !== "char" || !(fp || (A.psk && A.view === "3d"))) return;
+      if (ee("kfDialog").style.display === "block" || (f && (f.tagName === "TEXTAREA" || (f.tagName === "INPUT" && !/^(range|checkbox)$/.test(f.type))))) return;
+      (ev.preventDefault(), ev.stopPropagation(), ev.repeat || (fp ? (__fpPaused = !__fpPaused) : (__animPaused = !__animPaused)));
+    },
+    !0,
+  );
   function np() {
     requestAnimationFrame(np);
     let n = gv.getDelta();
-    (_n && _n.update(n),
-      Ui && Ui.update(n),
+    (!__animPaused && (_n && _n.update(n), Ui && Ui.update(n)),       // paused: the clock still runs, so it goes on from the same frame
       A.view === "3d" && !A.switching && Zn.render(dl, Lt),
       se.box &&
         se.renderer &&
         se.box.isConnected &&
-        (se.mixer && se.mixer.update(n),
+        (se.mixer && !__fpPaused && se.mixer.update(n),
         se.lastBox !== se.box.clientWidth + "x" + se.box.clientHeight && Mh(),
         se.renderer.render(se.scene, se.camera)));
   }
-  const APP_VERSION = "0.2";      // the release number shown in the Log
+  const APP_VERSION = "0.3";      // the release number shown in the Log
   (async () => (
     ml(),
     np(),
