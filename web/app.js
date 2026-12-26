@@ -30029,7 +30029,7 @@ void main() {
         se.lastBox !== se.box.clientWidth + "x" + se.box.clientHeight && Mh(),
         se.renderer.render(se.scene, se.camera)));
   }
-  const APP_VERSION = "0.3";      // the release number shown in the Log
+  const APP_VERSION = "0.3.1";      // the release number shown in the Log
   (async () => (
     ml(),
     np(),

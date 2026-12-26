@@ -3036,7 +3036,23 @@ def _install_timing(api):
         setattr(api, n, wrap())
 
 
+def _unblock_own_dlls():
+    """Built program only: Windows marks every file of a downloaded .zip as "from the internet" and .NET then refuses
+    to load Python.Runtime.dll, so the window never opens. Takes that mark off this program's own .dll files."""
+    root = getattr(sys, "_MEIPASS", None)
+    if not (getattr(sys, "frozen", False) and root):
+        return
+    for folder, _dirs, files in os.walk(root):
+        for n in files:
+            if n.lower().endswith(".dll"):
+                try:
+                    os.remove(os.path.join(folder, n) + ":Zone.Identifier")
+                except OSError:                    # not marked, or the folder is read-only
+                    pass
+
+
 def main():
+    _unblock_own_dlls()
     kf_vfs.cleanup_old()            # earlier versions kept a cache in AppData
     setup_paths()
     api = Api()

@@ -1,5 +1,10 @@
 # Changelog
 
+## KF1CMT 0.3.1
+
+**Fixed**
+- On some PCs the tool showed "Failed to resolve Python.Runtime.Loader.Initialize" and didn't open.
+
 ## KF1CMT 0.3
 
 **New**
