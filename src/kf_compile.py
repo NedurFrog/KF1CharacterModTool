@@ -152,13 +152,17 @@ def mesh_skins(kf_dir, ukx, mesh):
     return out
 
 
-def find_texture(kf_dir, pkg_file, words, folder="Textures", group=None):
-    """Full path of the first texture in a package whose name contains any of `words`;
-    one inside `group` (a package several characters share) comes first."""
+def find_texture(kf_dir, pkg_file, words, folder="Textures", group=None, who=None):
+    """Full path of the first texture in a package whose name contains any of `words`; the one named after the
+    character `who` comes first, whichever group it is in, then one inside `group` (a package several characters share)."""
     path = os.path.join(kf_dir, folder, pkg_file)
     if not os.path.isfile(path):
         return None
     first = None
+    if who:
+        for (kind, low), (cls, full) in _paths(path).items():
+            if kind == "exp" and cls in MATERIALS and any(w in low for w in words) and low.split(".")[-1].startswith(who.lower() + "_"):
+                return full
     for (kind, low), (cls, full) in _paths(path).items():
         if kind == "exp" and cls in MATERIALS and any(w in low for w in words):
             if not group or ".%s." % group.lower() in full.lower():
@@ -1788,8 +1792,11 @@ def delete_collection(kf_dir, name, log):
         log("  removed %s" % os.path.relpath(f, kf_dir))
 
 
+CLIENT_DIR, SERVER_DIR = "Client Sided", "Server Perk"       # an export: <where>\\<character or collection>\\<one of these>
+
+
 def make_mod_folder(kf_dir, mode, entry, dest, log):
-    """<dest>\\KF_<Name>\\<Name>_KFMod (or _KFModSP) with Animations, Textures, Sounds and System -
+    """<dest>\\<Name>\\Client Sided (or Server Perk) with Animations, Textures, Sounds and System -
     everything the mod needs, laid out like the game folder."""
     info = mod_info(kf_dir, entry)
     name = info["name"]
@@ -1805,7 +1812,7 @@ def make_mod_folder(kf_dir, mode, entry, dest, log):
     if not u:
         raise RuntimeError("System\\%s.u does not exist yet - press Edit and Save to create it." % pkg)
     pkg = os.path.splitext(os.path.basename(u))[0]
-    root = os.path.join(dest, "KF_" + name, name + ("_KFModSP" if sp else "_KFMod"))
+    root = os.path.join(dest, name, SERVER_DIR if sp else CLIENT_DIR)
     copies = [(u, os.path.join("System", os.path.basename(u)))]
     mesh_pkg = (entry.get("mesh") or "").split(".")[0]
     tex_pkg = (entry.get("body") or "").split(".")[0]
@@ -1847,9 +1854,9 @@ def _asset_copies(kf_dir, entry, copies, seen):
 
 
 def make_client_folder(kf_dir, name, pairs, dest, log):
-    """<dest>\\KF_<name>\\<name>_KFMod for client side: the packages the characters need and one .upl per
+    """<dest>\\<name>\\Client Sided for client side: the packages the characters need and one .upl per
     vanilla slot they take over. pairs = [(upl file, listed character)]. The game's own .upl files are not changed."""
-    root = os.path.join(dest, "KF_" + name, name + "_KFMod")
+    root = os.path.join(dest, name, CLIENT_DIR)
     copies, seen, fields = [], set(), []
     for upl, entry in pairs:
         sp = client_species(kf_dir, entry.get("species") or "", entry)
@@ -1876,14 +1883,14 @@ def make_client_folder(kf_dir, name, pairs, dest, log):
 
 
 def make_collection_server_folder(kf_dir, name, entries, dest, log):
-    """<dest>\\KF_<name>\\<name>_KFModSP for a character collection: <name>SP.u, the assets of every member and a readme."""
+    """<dest>\\<name>\\Server Perk for a character collection: <name>SP.u, the assets of every member and a readme."""
     pkg = name + "SP"
     u = _u_path(kf_dir, pkg)
     if not u and entries:                       # a collection kept in one package: the one its species come from
         u = _u_path(kf_dir, (entries[0].get("species") or "").split(".")[0])
     if not u:
         raise RuntimeError("System\\%s.u does not exist yet." % pkg)
-    root = os.path.join(dest, "KF_" + name, name + "_KFModSP")
+    root = os.path.join(dest, name, SERVER_DIR)
     copies, seen = [(u, os.path.join("System", os.path.basename(u)))], set()
     for e in entries:
         _asset_copies(kf_dir, e, copies, seen)

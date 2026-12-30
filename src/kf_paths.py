@@ -125,6 +125,20 @@ def rename_sources(old_pkg, new_pkg):
             pass
 
 
+def move_sources(moved):
+    """Textures went to other groups: {old path (lower case): new path}."""
+    d = _load_sources()
+    new = {moved.get(k, k).lower(): v for k, v in d.items()}
+    if new != d:
+        d.clear()
+        d.update(new)
+        try:
+            with open(TEX_SOURCES, "w", encoding="utf-8") as fh:
+                json.dump(d, fh, indent=1)
+        except OSError:
+            pass
+
+
 def _sleeve_key(mesh_ref):
     parts = mesh_ref.lower().split(".")
     return parts[0] + "." + parts[-1]
@@ -151,8 +165,64 @@ def chosen_sleeves(mesh_ref):
     return p.get("sleeves_ref") if not p.get("sleeves") and (p.get("ukx_pkg") or mesh + "_A").lower() == pkg else None
 
 
+def remember_slots(mesh_ref, names):
+    """The names a character's material slots have in its .psk. A .ukx only holds the names of the textures in them."""
+    s = load_settings()
+    d, key = s.setdefault("slot_names", {}), _sleeve_key(mesh_ref)
+    if names and d.get(key) != list(names):
+        d[key] = list(names)
+        save_settings(s)
+
+
+def slot_names(mesh_ref, count):
+    """What remember_slots kept, or the last save of a character from before it existed; None when it doesn't fit the mesh."""
+    key = _sleeve_key(mesh_ref)
+    names = (load_settings().get("slot_names") or {}).get(key)
+    if not names:
+        pkg, mesh = key.split(".")
+        p = load_project(mesh) or {}
+        if (p.get("ukx_pkg") or mesh + "_A").lower() == pkg:
+            names = [x.get("label") or x.get("material") for x in p.get("slots") or []]
+    return names if names and len(names) == count and all(names) else None
+
+
+def remember_look(mesh_ref, look):
+    """The portrait / sleeves textures a character of a pack was saved with: {"portrait": "Pkg.Group.Name", ...}. The pack
+    itself doesn't say which texture is whose (a compiled mod does)."""
+    s = load_settings()
+    d, key = s.setdefault("looks", {}), _sleeve_key(mesh_ref)
+    look = {k: v for k, v in look.items() if v}
+    if d.get(key, {}) != look:
+        d.pop(key, None) if not look else d.update({key: look})
+        save_settings(s)
+
+
+def look(mesh_ref, what):
+    return ((load_settings().get("looks") or {}).get(_sleeve_key(mesh_ref)) or {}).get(what)
+
+
+def move_looks(moved):
+    """Textures went to other groups / got other names: {old path (lower case): new path}."""
+    s = load_settings()
+    d = s.get("looks") or {}
+    new = {m: {k: moved.get(v.lower(), v) for k, v in x.items()} for m, x in d.items()}
+    if new != d:
+        s["looks"] = new
+        save_settings(s)
+
+
+def copy_slots(old_ref, new_ref):
+    remember_slots(new_ref, (load_settings().get("slot_names") or {}).get(_sleeve_key(old_ref)))
+
+
 def rename_sleeves(old_pkg, new_pkg):
+    """The mesh package got another name: what is remembered of its characters goes along."""
     s, old = load_settings(), old_pkg.lower() + "."
+    names = s.get("slot_names") or {}
+    moved = {(new_pkg.lower() + "." + k[len(old):] if k.startswith(old) else k): v for k, v in names.items()}
+    if moved != names:
+        s["slot_names"] = moved
+        save_settings(s)
     d = s.get("sleeves") or {}
     new = {(new_pkg.lower() + "." + k[len(old):] if k.startswith(old) else k): v for k, v in d.items()}
     if new != d:

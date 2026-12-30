@@ -321,7 +321,7 @@ def patch_utx(src_path, group, new_utx=None, dst_path=None):
     pkg.exports = exports
 
     if new_utx is not None:
-        _add_group(pkg, group, new_utx, new_no[gi] if gi else None)
+        _add_group(pkg, group, new_utx, new_no[gi] if gi else None, os.path.splitext(os.path.basename(src_path))[0])
     return write_pkg(pkg, dst_path)
 
 
@@ -335,8 +335,9 @@ def patch_utx_many(path, items):
     write_pkg(pkg, path)
 
 
-def _add_group(pkg, group, new_utx, gnum):
-    """The objects of `new_utx` go into `group` of the loaded package (gnum: its export number, None = a new group)."""
+def _add_group(pkg, group, new_utx, gnum, own_pkg=None):
+    """The objects of `new_utx` go into `group` of the loaded package (gnum: its export number, None = a new group).
+    own_pkg: this package's name - what `new_utx` takes from it is already here, in another group."""
     src = Pkg(data=new_utx)
     # the group itself
     if gnum is None:
@@ -358,6 +359,13 @@ def _add_group(pkg, group, new_utx, gnum):
         if i in imap:
             return imap[i]
         im = src.imports[-i - 1]
+        top, _, rest = src.path(i).partition(".")
+        if rest and own_pkg and top.lower() == own_pkg.lower():
+            hit = next((k for k in range(1, len(pkg.exports) + 1) if pkg.path(k).lower() == rest.lower()), None)
+            if not hit:
+                raise PackError("%s is not in the texture pack" % rest)
+            imap[i] = hit
+            return hit
         outer = import_map(im["outer"]) if im["outer"] < 0 else 0
         r = _import(pkg, src.name(im["cpkg"]), src.name(im["cls"]), outer, src.name(im["name"]))
         imap[i] = r
@@ -418,6 +426,129 @@ def replace_textures(utx, tex_pkg):
         e["data"], e["size"] = data, obj["size"]
         e["reencode"] = (lambda d: (lambda off: reencode(pkg, d, off, ident, ident, True)))(data)
     return write_pkg(pkg, None)
+
+
+def _package_export(pkg, name):
+    """Export number of a top-level group (found or added)."""
+    for k, e in enumerate(pkg.exports, 1):
+        if e["outer"] == 0 and pkg.class_name(e) == "Package" and pkg.name(e["name"]).lower() == name.lower():
+            return k
+    flags = next((e["flags"] for e in pkg.exports if pkg.class_name(e) == "Package"), 0x70004)
+    pkg.exports.append({"cls": _import(pkg, "Core", "Class", 0, "Package"), "sup": 0, "outer": 0, "name": pkg.name_index(name),
+                        "flags": flags, "size": 1, "data": compact(pkg.name_index("None")), "off": 0})
+    return len(pkg.exports)
+
+
+def arrange_utx(path, moves, drops=()):
+    """The texture package with objects in other groups / under other names. moves: {path inside the package (lower case):
+    (group, "" = none; name)};
+    drops: paths (lower case) that leave it. The pictures stay as they are. Returns the bytes."""
+    pkg = Pkg(path)
+    at = {pkg.path(k).lower(): k for k in range(1, len(pkg.exports) + 1)}
+    remove = {at[d] for d in drops if d in at}
+    left = set()
+    for p, (group, name) in moves.items():
+        e = pkg.exports[at[p] - 1]
+        if pkg.name(e["name"]) != name:
+            e["name"] = pkg.name_index(name)
+        if e["outer"] > 0:
+            left.add(e["outer"])
+        e["outer"] = _package_export(pkg, group) if group else 0
+    left |= {pkg.exports[k - 1]["outer"] for k in remove if pkg.exports[k - 1]["outer"] > 0}
+    for g in left:                                        # a group nothing is left in goes too
+        if pkg.exports[g - 1]["outer"] == 0 and not any(e["outer"] == g for k, e in enumerate(pkg.exports, 1) if k not in remove):
+            remove.add(g)
+    seen = set()
+    for k in range(1, len(pkg.exports) + 1):
+        low = pkg.path(k).lower()
+        if k not in remove:
+            if low in seen:
+                raise PackError("%s is there already" % pkg.path(k))
+            seen.add(low)
+    new_no, n = {}, 0
+    for k in range(1, len(pkg.exports) + 1):
+        if k not in remove:
+            n += 1
+            new_no[k] = n
+    ident = lambda v: v
+    ident.identity = True
+
+    def keep_obj(v):
+        if v > 0:
+            if v not in new_no:
+                raise PackError("%s is still used by another object" % pkg.obj_name(v))
+            return new_no[v]
+        return v
+    keep_obj.identity = not remove
+    out = []
+    olds = pkg.exports
+    for k, old in enumerate(olds, 1):
+        if k in remove:
+            continue
+        e = dict(old, outer=keep_obj(old["outer"]), sup=keep_obj(old["sup"]))
+        if e["size"]:
+            e["reencode"] = (lambda d, t: (lambda off: reencode(pkg, d, off, ident, keep_obj, t)))(old["data"], _texture_like(pkg, old))
+        out.append(e)
+    # keep_obj names objects by their old numbers: the messages above need the old list, the writer the new one
+    pkg.exports = out
+    return write_pkg(pkg, None)
+
+
+def arrange_imports(path, tex_pkg, moves):
+    """A mesh (or other) package that takes textures out of `tex_pkg` finds the moved ones in their new group.
+    moves as in arrange_utx. Returns True when the file changed (it gets a new GUID)."""
+    pkg = Pkg(path)
+    low, hits = tex_pkg.lower() + ".", []
+    for k, im in enumerate(pkg.imports):
+        p = pkg.path(-(k + 1)).lower()
+        if p.startswith(low) and p[len(low):] in moves and pkg.name(im["cls"]) != "Package":
+            hits.append((k, moves[p[len(low):]]))
+    if not hits:
+        return False
+    root = _import(pkg, "Core", "Package", 0, tex_pkg)
+    for k, (group, name) in hits:
+        pkg.imports[k]["name"] = pkg.name_index(name)
+        pkg.imports[k]["outer"] = _import(pkg, "Core", "Package", root, group) if group else root
+    # a group nothing is taken from any more may be gone from the package: its entry must not ask for it
+    used = {im["outer"] for im in pkg.imports}
+    for k, im in enumerate(pkg.imports):
+        if im["outer"] == root and pkg.name(im["cls"]) == "Package" and -(k + 1) not in used:
+            im["outer"], im["name"] = 0, pkg.imports[-root - 1]["name"]
+    tmp = path + ".tmp"
+    try:
+        _write_appended(pkg, tmp)
+        with open(tmp, "rb") as fh:
+            data = kf_guid.with_guid(fh.read(), os.urandom(16))
+        with open(tmp, "wb") as fh:
+            fh.write(data)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    return True
+
+
+def set_texture_flags(utx, flags):
+    """{path inside the package (lower case): {flag: bool}}: the texture options of textures outside a character's own
+    group. Returns the bytes, or None when they are like that already."""
+    from kf_utx import TEXTURE_FLAGS, object_props
+    pkg, changed = Pkg(utx), False
+    ident = lambda v: v
+    ident.identity = True
+    for k, e in enumerate(pkg.exports, 1):
+        tex = _texture_like(pkg, e)
+        want = flags.get(pkg.path(k).lower()) if tex else None
+        if want is not None:
+            now = object_props(utx, pkg.name(e["name"]))[1]
+            if any(bool(now.get(f)) != bool(want.get(f)) for f in TEXTURE_FLAGS):
+                props, tail = _split_props(pkg, e["data"])
+                data = b"".join(raw for n, raw in props if n not in TEXTURE_FLAGS)
+                data += b"".join(_tag(pkg, f, "bool", 1) for f in TEXTURE_FLAGS if want.get(f))
+                e["data"] = data + compact(pkg.name_index("None")) + tail
+                changed = True
+        if e["size"]:
+            e["reencode"] = (lambda d, t: (lambda off: reencode(pkg, d, off, ident, ident, t)))(e["data"], tex)
+    return write_pkg(pkg, None) if changed else None
 
 
 def _import(pkg, cpkg, cls, outer, name):
@@ -527,10 +658,35 @@ def _pack_character_objects(job, log):
     char, tex_pkg = job["character"], job["tex_pkg"]
     textures, materials, by_key, by_hash, taken = [], [], {}, {}, set()
     utx = os.path.join(cm.KF_DIR, "Textures", tex_pkg + ".utx")
-    mine = set()
+    mine, shared, elsewhere = set(), {}, set()
     if os.path.isfile(utx):              # names already in this character's group
         pk = Pkg(utx)
         mine = {pk.obj_name(k).lower() for k in group_members(pk, char)[1]}
+        # textures in a group of the user's own (or in none): they stay where they are, for every character that uses them
+        from kf_ukxmesh import package_index
+        ukx = os.path.join(cm.KF_DIR, "Animations", (job.get("pack_ukx") or "") + ".ukx")
+        chars = {char.lower()} | ({e[1].lower() for e in package_index(ukx)[2] if e[0] == "SkeletalMesh"} if os.path.isfile(ukx) else set())
+        for k, e in enumerate(pk.exports if job.get("pack_ukx") else [], 1):      # (Pack Into One writes a new package: nothing is there yet)
+            full = pk.path(k)
+            if not full.lower().startswith(char.lower() + "."):
+                elsewhere.add(full.split(".")[-1].lower())
+            if pk.class_name(e) == "Texture" and full.count(".") < 2 and ("." not in full or full.split(".")[0].lower() not in chars):
+                shared[full.lower()] = full
+    made = job.setdefault("_made", {})     # source path -> where it went
+    placed_flags = job.setdefault("_flags", {})
+
+    def placed(path):
+        head = "kfgame:%s." % tex_pkg.lower()
+        if not path or not path.lower().startswith(head):
+            return None
+        full = shared.get(path[len(head):].lower())
+        if not full:
+            return None
+        group, _, name = full.rpartition(".")
+        return {"pkg": tex_pkg, "group": group or None, "name": name, "cls": "Texture", "clspkg": "Engine"}
+
+    def where(t):
+        return ".".join(filter(None, (t["pkg"], t["group"], t["name"]))) if isinstance(t, dict) else "%s.%s.%s" % (tex_pkg, char, t)
 
     def own_name(path):                  # a texture that is already this character's in the pack
         if not path or not path.lower().startswith("kfgame:%s." % tex_pkg.lower()):
@@ -544,24 +700,35 @@ def _pack_character_objects(job, log):
         ref = kf_vfs.game_ref(path)
         if ref:
             return {k: ref[k] for k in ("pkg", "group", "name", "cls", "clspkg")}
+        there = placed(path)
+        if there:
+            if flags is not None:
+                placed_flags[where(there).split(".", 1)[1].lower()] = flags
+            return there
         key = path.lower()
         if key in by_key:
             return by_key[key]
         data = kf_vfs.read_bytes(path)
         h = hashlib.sha1(data).hexdigest()
         if h in by_hash:
-            by_key[key] = by_hash[h]
+            by_key[key] = made[key] = by_hash[h]
             kf_paths.remember_source("%s.%s.%s" % (tex_pkg, char, by_key[key]), path)
             return by_key[key]
         if path == cb.PLACEHOLDER["mask"]:
             want = char + "_M"
-        name = own_name(path) or want
+        name, others = own_name(path) or want, set()
+        if not path.lower().startswith("kfgame:") and name.lower() in elsewhere - mine:
+            # a new picture for a slot that used a texture of another group: it gets a name of its own (names are unique in a pack)
+            others = elsewhere | mine
+            name = __import__("re").sub(r"[^A-Za-z0-9_]", "_", os.path.splitext(kf_vfs.display_name(path))[0])
+            if not name.lower().startswith(char.lower() + "_"):
+                name = "%s_%s" % (char, name)
         base, n = name, 2
-        while name.lower() in taken:
+        while name.lower() in taken or name.lower() in others:
             name = "%s%d" % (base, n); n += 1
         taken.add(name.lower())
         textures.append((name, data, flags or {}))
-        by_key[key] = by_hash[h] = name
+        by_key[key] = by_hash[h] = made[key] = name
         kf_paths.remember_source("%s.%s.%s" % (tex_pkg, char, name), path)
         return name
 
@@ -600,20 +767,22 @@ def _pack_character_objects(job, log):
         finals.append(final)
     for key, suffix in (("portrait", "_Portrait"), ("sleeves", "_FirstPersonSleeves_D")):
         p = job.get(key)
-        if p:
+        if p and not placed(p):
             nm = own_name(p) or char + suffix
             if key == "portrait" and p.startswith(kf_vfs.MEMT) and kf_vfs.display_name(p).lower().startswith(nm.lower()):
                 nm = kf_vfs.display_name(p)                  # a crop keeps the name it was given (_Portrait1 ...)
             if p.lower() not in by_key:
                 taken.add(nm.lower())
                 textures.append((nm, kf_vfs.read_bytes(p), {}))
-                by_key[p.lower()] = nm
+                by_key[p.lower()] = made[p.lower()] = nm
                 kf_paths.remember_source("%s.%s.%s" % (tex_pkg, char, nm), p)
-    for p in job.get("extras") or []:                    # textures nothing uses, kept for the author
-        tex(p, p.split(".")[-1])
+    for p, flags in [x if isinstance(x, (list, tuple)) else (x, None) for x in job.get("extras") or []]:             # textures of this group that other characters use
+        tex(p, p.split(".")[-1], flags)
     data = build_utx(textures, materials)
     log("  %s: %d textures, %d materials" % (char, len(textures), len(materials)))
-    return data, ["%s.%s.%s" % (tex_pkg, char, f) for f in finals]
+    for k, name in list(made.items()):
+        made[k] = "%s.%s.%s" % (tex_pkg, char, name)
+    return data if textures or materials or not job.get("pack_ukx") else None, [where(f) for f in finals]
 
 
 def _mesh_lines(m):
@@ -1192,13 +1361,19 @@ def change_pack(job, log=print):
             guids = {ukx: kf_guid.read_guid(ukx)}        # the texture pack is left alone
         else:
             log("  patching %s" % os.path.basename(utx))
-            data = patch_utx(utx, char, new_utx)
+            if new_utx is None and not group_members(Pkg(utx), char)[0]:
+                data = open(utx, "rb").read()             # everything it uses is in other groups
+            else:
+                data = patch_utx(utx, char, new_utx)
             guids = {utx: choose_guid(utx, data, log), ukx: kf_guid.read_guid(ukx)}
             open(utx, "wb").write(kf_guid.with_guid(data, guids[utx]))
             after = texture_fingerprints(utx, char)
             if after != before:
                 raise PackError("the other characters' textures did not survive unchanged")
             data = replace_textures(utx, job["tex_pkg"])      # overwritten textures outside this character's group
+            if data:
+                open(utx, "wb").write(kf_guid.with_guid(data, guids[utx]))
+            data = set_texture_flags(utx, job["_flags"]) if job.get("_flags") else None
             if data:
                 open(utx, "wb").write(kf_guid.with_guid(data, guids[utx]))
         if mode == "save" and mesh is None:

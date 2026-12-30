@@ -160,7 +160,7 @@ def mesh_header_materials(ukx_path, mesh_name):
         raise UkxMeshError("%s has no SkeletalMesh %s" % (os.path.basename(ukx_path), mesh_name))
     with open(ukx_path, "rb") as fh:
         fh.seek(hit[3])
-        seg = fh.read(min(hit[2], 1 << 16))
+        seg = fh.read(min(hit[2], 1 << 20))          # the header has two bytes per triangle
     r = _Reader(seg, 0)
     if names[r.ci()] != "None":
         raise UkxMeshError("unexpected properties on the mesh")

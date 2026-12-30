@@ -52,8 +52,13 @@ def _pad4(im):
 
 
 def _encode(im, fmt):
-    """One mip level as DXT1 / DXT3 / DXT5 blocks (Pillow's own encoder)."""
+    """One mip level as DXT1 / DXT3 / DXT5 blocks."""
     import io
+    import kf_dxt
+    data = kf_dxt.encode(im.convert("RGBA").tobytes(), im.width, im.height, fmt)
+    if data:
+        return data
+    # without the .dll: Pillow's own, plainer encoder
     has_alpha = fmt != "DXT1"
     im = _pad4(im.convert("RGBA" if has_alpha else "RGB"))
     buf = io.BytesIO()

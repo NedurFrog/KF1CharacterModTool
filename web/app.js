@@ -28,10 +28,20 @@
     cr = new Set(["kf_femalevoiceone.uax", "kf_malevoiceone.uax", "kf_malevoicetwo.uax", "kf_mumblevoice.uax", "kf_darvoice.uax"]),
     Wh = (n) => +n * 0.5,
     El = (n, e) => (n.toLowerCase() < e.toLowerCase() ? -1 : n.toLowerCase() > e.toLowerCase() ? 1 : 0),
-    la = () =>
-      E.lines.sort((n, e) =>
-        n.path.startsWith("kfsnd:") === e.path.startsWith("kfsnd:") ? El(n.name, e.name) : n.path.startsWith("kfsnd:") ? -1 : 1,
-      ),
+    // numbers count as numbers: 9 (or 09), 10, 11 ...
+    NumEl = (n, e) => {
+      let cut = (s) => s.toLowerCase().split(/(\d+)/),
+        a = cut(n),
+        b = cut(e);
+      for (let i = 0; i < Math.min(a.length, b.length); i++) {
+        let num = i % 2,
+          x = num ? +a[i] : i + 1 < a.length ? a[i].replace(/[ _-]$/, "") : a[i],      // Yes_9 and Yes9 are the same series
+          y = num ? +b[i] : i + 1 < b.length ? b[i].replace(/[ _-]$/, "") : b[i];
+        if (x !== y) return x < y ? -1 : 1;
+      }
+      return a.length - b.length || El(n, e);
+    },
+    la = () => E.lines.sort((n, e) => NumEl(n.name, e.name)),
     Tl = () => E.groupNames.sort(El),
     At = { ctx: null, gain: null, src: null, buffers: new Map() };
   function lp() {
@@ -1019,8 +1029,7 @@
       t = e.scrollTop;
     ((e.innerHTML = ""),
       E.lines.some(vgIn) || e.insertAdjacentHTML("beforeend", '<div class="vhint">Import .wav files, or load a .uax above.</div>'));
-    let i = null,
-      s = new Map();
+    let s = new Map();
     (E.groupNames.forEach((a) =>
       (E.groups[a] || []).forEach((o) => {
         o && (s.has(o) || s.set(o, []), s.get(o).includes(a) || s.get(o).push(a));
@@ -1037,8 +1046,6 @@
         ),
       E.lines.forEach((a, o) => {
         if (!vgIn(a)) return;
-        let l = a.path.startsWith("kfsnd:") ? a.path.slice(6).split("|")[0].split(/[\\/]/).pop() : "Imported files";
-        (l !== i && !a.path.startsWith("kfsnd:") && e.insertAdjacentHTML("beforeend", `<div class="vsec">${ut(l)}</div>`), (i = l));
         let c = document.createElement("div");
         ((c.className =
           "vrow vline clickable" +
@@ -1312,6 +1319,12 @@
           }),
           la());
         let _ = u.filter((f) => f.problems.length);
+        // they are somewhere in the list: show the first one
+        setTimeout(() => {
+          let at = E.lines.findIndex((x) => u.some((f) => f.path === x.path)),
+            row = at < 0 ? null : Xe("vLines").querySelector(`.vline[data-i="${at}"]`);
+          row && row.scrollIntoView({ block: "nearest" });
+        }, 0);
         (Ln(),
           _.length &&
             Le.kfDialog(
@@ -25560,9 +25573,11 @@ void main() {
   }
   var Av = ["OB_Normal", "OB_Masked", "OB_Modulate", "OB_Translucent", "OB_Invisible", "OB_Brighten", "OB_Darken"];
   var Cv = ["bAlphaTexture", "bMasked", "bTwoSided"];
-  function Df(n) {
+  // material: what the slot's texture / shader is called in the package. label: the slot's own name, from the .psk - never changed by the tool
+  function Df(n, label) {
     return {
       material: n,
+      label: label || n,
       dds: null,
       tex: null,
       thumb: null,
@@ -25586,6 +25601,7 @@ void main() {
   function Uf(n) {
     return {
       material: n.material,
+      label: n.label || n.material,
       dds: n.dds,
       cls: n.cls,
       flags: n.flags,
@@ -25711,7 +25727,7 @@ void main() {
   }
   function Rv() {
     if (!A.psk) return [];
-    let n = A.slots.map((e, t) => ({ id: t, name: e.material, ok: !!e.dds, thumb: e.thumb, kind: e.cls === "Combiner" ? "cb" : e.cls === "Shader" ? "sh" : "tex", sub: __texLabel(e.ref || e.dds) }));
+    let n = A.slots.map((e, t) => ({ id: t, name: e.label || e.material, ok: !!e.dds, thumb: e.thumb, kind: e.cls === "Combiner" ? "cb" : e.cls === "Shader" ? "sh" : "tex", sub: __texLabel(e.ref || e.dds) }));
     for (let [e, t] of [
       ["portrait", "Portrait"],
       ["sleeves", "First Person Sleeves"],
@@ -26462,7 +26478,7 @@ void main() {
     n.classList.remove("locked");
     let t = !!(A.pack || A.importPack),
       i = t ? "Model pack" : "Model",
-      s = !A.savedSnap || _mSnap() !== A.savedSnap || !!A.importPack || __REN().has(String(__pkKey()).toLowerCase());
+      s = !A.savedSnap || _mSnap() !== A.savedSnap || !!A.importPack || __REN().has(String(__pkKey()).toLowerCase()) || __tvMoved() || (t && __queueOf(__curPack()).length > 0);
     ((n.textContent = s ? `${i} has unsaved changes` : `${i} is up to date`),
       n.classList.toggle("dirty", s),
       n.classList.toggle("clean", !s));
@@ -26805,12 +26821,12 @@ void main() {
     if (t.error)
       return (
         xt("! " + t.error),
-        Tt(t.too_many ? "Too many polygons" : t.no_rig ? "Not a Killing Floor character" : "Cannot load this .psk", `<div>${Ve(t.error)}</div>`, [{ label: "OK", primary: !0 }]),
+        Tt(t.too_many ? "Model is too big" : t.no_rig ? "Not a Killing Floor character" : "Cannot load this .psk", `<div>${Ve(t.error)}</div>`, [{ label: "OK", primary: !0 }]),
         !1
       );
     (Sh(),
       (A.psk = t),
-      (A.slots = t.materials.map((r) => Df(r))),
+      (A.slots = t.materials.map((r, i) => Df(r, (t.labels || [])[i]))),
       A.keepSel != null && (A.sel = typeof A.keepSel === "number" ? (A.keepSel < A.slots.length ? A.keepSel : 0) : A.keepSel),
       (ee("charname").value = (e && e.name) || t.name_guess),
       vh("3d"),
@@ -26878,17 +26894,25 @@ void main() {
       return;
     let t = await Ne("load_psk", n, !0);
     if (t.error)
-      return Tt(t.too_many ? "Too many polygons" : t.no_rig ? "Not a Killing Floor character" : "Cannot load this mesh", `<div>${Ve(t.error)}</div>`, [{ label: "OK", primary: !0 }]);
-    let i = new Map(A.slots.map((a) => [a.material.toLowerCase(), a])),
+      return Tt(t.too_many ? "Model is too big" : t.no_rig ? "Not a Killing Floor character" : "Cannot load this mesh", `<div>${Ve(t.error)}</div>`, [{ label: "OK", primary: !0 }]);
+    let low = (m) => String(m || "").toLowerCase(),
       // a saved character's materials carry its name in front (Musashi_Face_D -> MusashiBabyDoll_Musashi_Face_D)
       cn = ee("charname").value.trim().toLowerCase() + "_",
       plain = (m) => ((m = m.toLowerCase().replace(/_(shader|d|mat|material|cmb)$/, "")), m.startsWith(cn) ? m.slice(cn.length) : m),
-      byPlain = new Map(A.slots.map((a) => [plain(a.material), a])),
+      labels = t.materials.map((a, k) => (t.labels || [])[k] || a),
       taken = new Set(),
-      s = t.materials.map((a) => {
-        let sl = i.get(a.toLowerCase()) || byPlain.get(plain(a));
-        return sl && !taken.has(sl) ? (taken.add(sl), sl) : Df(a);
-      });
+      s = labels.map(() => null),
+      // the slot's own name first, then what its texture is called
+      match = (same) =>
+        labels.forEach((a, k) => {
+          let sl = s[k] || A.slots.find((x) => !taken.has(x) && same(x, a, k));
+          !s[k] && sl && (taken.add(sl), (s[k] = sl));
+        });
+    match((x, a) => low(x.label) === low(a));
+    match((x, a) => low(x.material) === low(a));
+    match((x, a) => plain(x.material) === plain(a));
+    match((x, a) => plain(x.material).endsWith("_" + plain(a)));      // (a texture shared with another character carries that one's name)
+    s = s.map((sl, k) => (sl ? ((sl.label = labels[k]), sl) : Df(t.materials[k], labels[k])));
     A.slots.forEach((a) => {
       !s.includes(a) && a.tex && a.tex.dispose();
     });
@@ -26968,6 +26992,7 @@ void main() {
     if (!j.ok) return cs(), j.cancelled ? "Renaming was cancelled." : j.why;
     xt(`Renamed ${p}.ukx -> ${to}.ukx` + (r.tex ? `, ${r.tex[0]}.utx -> ${r.tex[1]}.utx` : ""));
     r.tex && __texMoved(r.tex[0], r.tex[1]);
+    __tvMadeMove(p, to, r.tex);
     __REN().delete(p.toLowerCase());
     A.entry && ia(A.entry).toLowerCase() === p.toLowerCase() && (A.entry = Object.assign({}, A.entry, { mesh: to + "." + A.entry.mesh.split(".")[1] }));
     A.psk && (A.psk.path = A.psk.path.replace("\\" + p + ".ukx|", "\\" + to + ".ukx|"));
@@ -27041,6 +27066,7 @@ void main() {
           st && (__ST().delete(low(t)), __ST().set(low(to), move(st)));
           A.importPack === t && (A.importPack = to);
           A.emptyPack === t && (A.emptyPack = to);
+          __tvMadeMove(t, to, [ot, nt]);
           if (A.tvGroupsFor === t) {
             let g = A.tvGroups || {};
             g[ot] && ((g[nt] = g[ot]), ot !== nt && delete g[ot]);
@@ -27072,7 +27098,7 @@ void main() {
         primary: !0,
         onClick: () => {
           let open = A.emptyPack === t || A.importPack === t;
-          (__ST().delete(t.toLowerCase()), (__queueOf(t).length = 0), (A.newPacks = (A.newPacks || []).filter((x) => x !== t)));
+          (__tvMadeMove(t), __ST().delete(t.toLowerCase()), (__queueOf(t).length = 0), (A.newPacks = (A.newPacks || []).filter((x) => x !== t)));
           open && (Sh(), (A.entry = null), (A.importPack = null), (A.emptyPack = null));
           (ar(), Xt());
         },
@@ -27089,8 +27115,31 @@ void main() {
   function __pkKey() {
     return A.importPack || (A.entry ? ia(A.entry) : null);
   }
-  function __curDirty() {
+  // __ownDirty: the open character itself; __curDirty: also textures of the package that were moved or deleted
+  function __ownDirty() {
     return !!(A.psk && __pkKey() && (!A.savedSnap || _mSnap() !== A.savedSnap || A.importPack));
+  }
+  function __curDirty() {
+    return __ownDirty() || !!(A.psk && __pkKey() && __tvMoved());
+  }
+  // moved / deleted textures belong to the package, not to the open character: they go along to the pack's next open character
+  function __tvCarry() {
+    let u = A.tvUtx,
+      pack = __tvPackName();
+    if (!u || !u.items || u.pack !== pack) return null;
+    let pre = (u.tex || "").toLowerCase() + ".",
+      own = (p) => /^(kfgame|fmat):/i.test(p) && p.replace(/^\w+:/, "").toLowerCase().startsWith(pre),
+      pick = (o) => Object.fromEntries(Object.entries(o || {}).filter(([p]) => own(p))),
+      tg = pick(A.texGroups);
+    let tn = pick(A.texNames);
+    return { pack, utx: u, tg, tn, from: pick(A.texFrom), dirty: Object.keys({ ...tg, ...tn }).filter((p) => A.tvDirty.has(p)), hid: [...(A.tvHidden || [])].filter(own) };
+  }
+  function __tvCarryOn(c) {
+    if (!c || __tvPackName() !== c.pack) return;
+    ((A.texGroups = Object.assign({}, A.texGroups, c.tg)), (A.texNames = Object.assign({}, A.texNames, c.tn)), (A.texFrom = Object.assign({}, A.texFrom, c.from)));
+    ((A.tvDirty = new Set([...(A.tvDirty || []), ...c.dirty])), (A.tvHidden = new Set([...(A.tvHidden || []), ...c.hid])));
+    A.tvUtx = c.utx;
+    Xt();
   }
   function __snap() {
     let k = __pkKey();
@@ -27110,7 +27159,13 @@ void main() {
         pack && ch && !l.includes(ch) && l.push(ch);
       };
     let cur = !!A.psk && !A.locked && (!A.savedSnap || _mSnap() !== A.savedSnap || !!A.importPack);
-    (cur || (A.tvDirty && A.tvDirty.size)) && add(__pkKey(), ee("charname").value.trim());
+    let edited = __tvEditedOf(),
+      solo = !(A.pack || A.importPack),
+      files = [...(A.tvDirty || [])].some((p) => solo || !/^(kfgame|fmat):/i.test(p));      // imported pictures, or a character that is in no pack
+    (cur || files) && add(__pkKey(), ee("charname").value.trim());
+    // the textures' own characters, whichever one is open
+    __pkKey() && (_l().members.get(__pkKey()) || []).forEach((m) => edited.has(m.toLowerCase()) && add(__pkKey(), m));
+    __pkKey() && __tvMoved() && !out.size && add(__pkKey(), "");
     __ST().forEach((st) => add(st.pack, st.name));
     Object.entries(A.queue || {}).forEach(([key, q]) => q.forEach((w) => add(w.pack || key, w.name)));
     _l().order.forEach((p) => __REN().has(p.toLowerCase()) && out.set(`${p}.ukx: renamed to ${__shown(p)}.ukx`, []));
@@ -27138,10 +27193,27 @@ void main() {
           held && (parts.forEach((p, i) => p.replaceChildren(...held[i])), ee("kdBtns").classList.toggle("single", single), (dlg.style.display = "block"));
         },
       },
-      { label: "CONFIRM", primary: !0, onClick: () => Ne("quit_app") },
+      { label: "QUIT", primary: !0, onClick: () => Ne("quit_app") },
     ]);
     return !0;
   };
+  // the characters of the open pack that use a texture which was moved, renamed, deleted or reimported and not saved yet (lower case)
+  function __tvEditedOf() {
+    let u = A.tvUtx,
+      out = new Set();
+    if (!u || !u.items || u.pack !== __tvPackName()) return out;
+    let low = (o) => Object.fromEntries(Object.entries(o || {}).map(([p, v]) => [p.toLowerCase(), v])),
+      tg = low(A.texGroups),
+      tn = low(A.texNames),
+      gone = new Set([...(A.tvHidden || [])].map((p) => p.toLowerCase())),
+      dirty = new Set([...(A.tvDirty || [])].map((p) => p.toLowerCase()));
+    u.items.forEach((i) => {
+      let k = i.key.toLowerCase(),
+        moved = (k in tg && tg[k] !== (i.group || "")) || (k in tn && tn[k] !== i.name) || gone.has(k) || (dirty.has(k) && !(k in tg) && !(k in tn));
+      moved && (u.usage[((u.tex || "") + "|" + i.name).toLowerCase()] || []).forEach((m) => out.add(m.toLowerCase()));
+    });
+    return out;
+  }
   function __markPacks() {
     let sel = ee("charSel");
     if (!sel) return;
@@ -27157,12 +27229,18 @@ void main() {
     let sub = ee("charSub");
     if (sub) {
       let cur = A.entry ? A.entry.mesh.split(".")[1] : null;
-      [...sub.options].forEach((o) => o.classList.toggle("warn", o.value === "new" || o.value.startsWith("q:") || (cd && !A.importPack && !!cur && o.value === "m:" + cur)));
+      let own = __ownDirty(),
+        edited = __tvEditedOf();
+      [...sub.options].forEach((o) =>
+        o.classList.toggle("warn", o.value === "new" || o.value.startsWith("q:") || (own && !A.importPack && !!cur && o.value === "m:" + cur) || (o.value.startsWith("m:") && edited.has(o.value.slice(2).toLowerCase()))),
+      );
       // a character outside any pack: yellow too while it differs from what was saved (a mesh imported again, say)
       let solo = !k && !!A.psk && !A.locked && (!A.savedSnap || _mSnap() !== A.savedSnap);
       let cur1 = [...sub.options].find((o) => o.value === "cur");
       cur1 && cur1.classList.toggle("warn", solo);
-      sub.classList.toggle("warn", cd || qd || solo);
+      // closed, it shows the open character: the same colour as that one has in the list
+      let at = sub.selectedOptions[0];
+      sub.classList.toggle("warn", solo || (!!at && at.classList.contains("warn")));
     }
   }
   function __restore(key, leaving) {
@@ -27203,11 +27281,55 @@ void main() {
         .map((p) => ({ path: p, name: __texName(p), group: __texLoc(p).grp }));
     return Object.assign(job, { internal: !0, saved: __savedObj(), imports, renames: pick(A.texNames), moves: pick(A.texGroups) });
   }
+  // which group each texture goes to when the pack is saved, and which ones leave the package. st: an unsaved character that waits, null = the open one
+  function __tvPlaces(st, pkg) {
+    let own = __ownTex(),
+      mine = (p) => new RegExp("^(kfgame|fmat):" + pkg + "\\.", "i").test(p),
+      places = {},
+      s = st || A;
+    __tvOwnFiles(s).forEach((p) => {
+      let g = (s.texGroups || {})[p];
+      places[p] = g !== undefined ? g : st ? __tvStGrp(st) : own.grp;
+    });
+    Object.entries(s.texGroups || {}).forEach(([p, g]) => /^kfgame:/i.test(p) && mine(p) && !(s.dupLoc && s.dupLoc[p]) && (places[p] = g));
+    let files = new Set(__tvOwnFiles(s)),
+      names = Object.fromEntries(Object.entries(s.texNames || {}).filter(([p]) => files.has(p) || (mine(p) && !(s.dupLoc && s.dupLoc[p]))));
+    // the portrait / sleeves it was opened with: what its mods name now
+    let was = null;
+    try {
+      was = s.savedSnap && !s.importPack ? JSON.parse(s.savedSnap) : null;
+    } catch {}
+    return { places, names, drops: [...(s.tvHidden || [])].filter(mine), was: was && { portrait: was.extras.portrait || null, sleeves: (was.sleevesCustom && was.extras.sleeves) || null } };
+  }
+  // the picture files a character is saved with (not what the game or a package holds already)
+  function __tvOwnFiles(s) {
+    let u = new Set((s.slots || []).flatMap(__slotRefs));
+    [s.extras && s.extras.portrait, s.sleevesCustom && s.extras ? s.extras.sleeves : null].forEach((p) => p && u.add(p));
+    return [...u].filter((p) => !/^(kfgame|kfref|fmat|mat):/i.test(p) && p !== A.cfg.mask_default);
+  }
+  // textures of the package that were moved to another group / deleted and not saved yet
+  function __tvMoved() {
+    let u = A.tvUtx;
+    if (!u || !u.items || u.pack !== __tvPackName() || !(A.pack || A.importPack)) return !1;
+    let pre = (u.tex || "").toLowerCase() + ".",
+      own = (p) => p.replace(/^\w+:/, "").toLowerCase().startsWith(pre);
+    return (
+      Object.entries(A.texGroups || {}).some(([p, g]) => /^kfgame:/i.test(p) && own(p) && u.items.some((i) => i.path.toLowerCase() === p.toLowerCase() && (i.group || "") !== g)) ||
+      Object.entries(A.texNames || {}).some(([p, n]) => own(p) && u.items.some((i) => i.key.toLowerCase() === p.toLowerCase() && i.name !== n)) ||
+      [...(A.tvHidden || [])].some((k) => own(k) && u.items.some((i) => i.key === k))
+    );
+  }
   // once written, the viewer lists the package afresh
   function __intDone(job) {
-    if (!job.internal) return;
+    // the .ukx changed because we wrote it: no character of the pack has a mesh to import again
+    let file = "\\" + String(job.pack_ukx).toLowerCase() + ".ukx|";
+    [...sl.keys()].forEach((k) => k.toLowerCase().includes(file) && (sl.delete(k), delete __pend[k]));
+    if (!job.internal) {
+      let old = (p) => /^(kfgame|fmat):/i.test(p) && p.split(":")[1].split(".")[0].toLowerCase() === String(job.tex_pkg).toLowerCase(),
+        kept = (o) => Object.fromEntries(Object.entries(o || {}).filter(([p]) => !old(p)));
+      return void Object.assign(A, { texPool: (A.texPool || []).filter((p) => !old(p)), texGroups: kept(A.texGroups), texNames: kept(A.texNames), texFrom: {}, tvHidden: new Set(), tvUtx: null });
+    }
     let used = __tvUsed();
-    A.psk && sl.delete(A.psk.path);          // the .ukx changed because we wrote it: not a mesh to import again
     Object.assign(A, { texPool: (A.texPool || []).filter((p) => used.has(p)), texNames: {}, texGroups: {}, texFrom: {}, tvDirty: new Set(), tvUtx: null });
   }
   // saves what is open without any question; returns an error text or null
@@ -27218,7 +27340,7 @@ void main() {
         e = !!A.importPack,
         t = e ? ee("charname").value.trim().replace(/[^A-Za-z0-9_]/g, "_") : A.entry.mesh.split(".")[1],
         i = qf(n),
-        job = { mode: e ? "add" : "save", pack_ukx: n, tex_pkg: i, character: t, slots: A.slots.map(Uf), portrait: A.extras.portrait, sleeves: A.sleevesCustom ? A.extras.sleeves : null, sleeves_ref: __slRef(A), scale: A.scale, keep_names: !!A.dupKeep, ...__dupJob(), psk: A.psk.path },
+        job = { mode: e ? "add" : "save", pack_ukx: n, tex_pkg: i, character: t, slots: A.slots.map(Uf), portrait: A.extras.portrait, sleeves: A.sleevesCustom ? A.extras.sleeves : null, sleeves_ref: __slRef(A), scale: A.scale, keep_names: !!A.dupKeep, ...__dupJob(), psk: A.psk.path, ...__tvPlaces(null, i) },
         err = null;
       for (let w = __queueOf(n)[0]; w && !err; w = __queueOf(n)[0]) (err = await __runJob("pack_save", __jobFromSnap(w, n))) || __queueOf(n).shift();
       if (err) return err;
@@ -27333,6 +27455,8 @@ void main() {
     let __k = __pkKey(),
       __sw = !!__k && __k.toLowerCase() !== String(n).toLowerCase();
     if ((__sw || !__k) && __ST().has(String(n).toLowerCase())) return __restore(String(n).toLowerCase(), __sw);
+    // it has unsaved changes and waits: that is the one to open
+    if (e && __queueOf(n).some((w) => w.name === e)) return __openWaiting(n, e);
     let t = qv(n, e);
     if (!t && ((t = await Ne("pack_entry", n, e)), t.error))
       return Tt("Cannot open " + e, `<div class="e">${Ve(t.error)}</div>`, [{ label: "OK", primary: !0 }]);
@@ -27341,7 +27465,8 @@ void main() {
     A.keepSel = A.psk ? (A.sel === "sleeves" ? 0 : A.sel) : null;
     A.switching = !!A.psk;
     let __pend = __sw ? __snap() : null,
-      __wait = !__sw && A.importPack ? __snap() : null,      // a character added to this same pack and not saved: it waits in the pack's list
+      __wait = !__sw && (A.importPack || (__same && __ownDirty())) ? __snap() : null,      // one of this same pack that is not saved: it waits in the pack's list
+      __carry = !__sw && !__same ? __tvCarry() : null,
       __old = A.psk,
       __imp = A.importPack;
     A.importPack = null;
@@ -27351,7 +27476,8 @@ void main() {
     } finally {
       A.noDispose = !1;
       __pend && A.psk !== __old && __ST().set(__pend.key, __pend);
-      __wait && A.psk !== __old && __queueOf(__wait.key).push(__wait);
+      __wait && A.psk !== __old && __qPush(__wait.key, __wait);
+      A.psk !== __old && __tvCarryOn(__carry);
       A.psk === __old && __imp && !A.entry && (A.importPack = __imp);      // nothing was opened: the added character stays open
       A.keepViewer = !1;
       A.keepSel = null;
@@ -27394,7 +27520,8 @@ void main() {
             .join("");
         })() +
         (!r && t ? `<option value="cur">${Ve(t)}</option>` : "") +
-        o.map((c) => `<option value="m:${Ve(c)}">${Ve(c)}</option>`).join("")),
+        // (one with unsaved changes that is not open is listed above)
+        o.filter((c) => (a === c && !A.importPack) || !__queueOf(r).some((w) => w.name === c)).map((c) => `<option value="m:${Ve(c)}">${Ve(c)}</option>`).join("")),
         (e.value = A.importPack ? "new" : r ? `m:${a}` : "cur"),
         (e.disabled = !r && !A.importPack)),
       __markPacks(),
@@ -27501,7 +27628,7 @@ void main() {
           onClick: async () => {
             let s = await Ne("ukx_delete", n);
             if (s.error) return Tt("Cannot delete", `<div class="e">${Ve(s.error)}</div>`, [{ label: "OK", primary: !0 }]);
-            (xt(`=== DELETE ${n}.ukx ===`), xt("  removed " + s.deleted + " (Recycle Bin)"));
+            (__tvMadeMove(n), xt(`=== DELETE ${n}.ukx ===`), xt("  removed " + s.deleted + " (Recycle Bin)"));
             let r = A.importPack || (A.entry ? ia(A.entry) : null),
               a =
                 (r && r.toLowerCase() === n.toLowerCase()) ||
@@ -27624,13 +27751,14 @@ void main() {
         keep_names: !!A.dupKeep,
         ...__dupJob(),
         psk: A.psk.path,
+        ...__tvPlaces(null, i),
       };
     __intJob(s);
     Tt(
       `Save ${__shown(n)}?`,
       `<div class="cpk"><span>Animations</span><span>:</span><span>${Ve(__shown(n))}.ukx</span>
      <span>Textures</span><span>:</span><span>${s.internal ? "inside the .ukx" : Ve(i) + ".utx"}</span></div>
-     <div class="w">${e ? (__isNewPack(n) ? `${Ve(n)} will be created with ${[...__queueOf(n).map((w) => w.name), t].map(Ve).join(", ")} in it.` : `${[...__queueOf(n).map((w) => w.name), t].map(Ve).join(", ")} will be added to this character pack.`) : (__queueOf(n).length ? `${__queueOf(n).map((w) => Ve(w.name)).join(", ")} will be added to this character pack. ` : "") + "Same packages are found in the same folder, overwrite?"}</div>`,
+     <div class="w">${e ? (__isNewPack(n) ? `${Ve(n)} will be created with ${[...__queueOf(n).map((w) => w.name), t].map(Ve).join(", ")} in it.` : `${[...__queueOf(n).filter((w) => w.importPack).map((w) => w.name), t].map(Ve).join(", ")} will be added to this character pack.`) : (__queueOf(n).some((w) => w.importPack) ? `${__queueOf(n).filter((w) => w.importPack).map((w) => Ve(w.name)).join(", ")} will be added to this character pack. ` : "") + "Same packages are found in the same folder, overwrite?"}</div>`,
       [
         { label: "NO" },
         {
@@ -27753,7 +27881,21 @@ void main() {
     (ar(), __markPacks(), _updDirty());
     return !0;
   }
-  async function vl(n, dropped) {
+  // a .psk dropped on the 3D view while a character pack is open: into that pack, or a new one?
+  async function __dropPsk(file) {
+    if (A.busy) return;
+    let pack = A.locked ? null : __curPack();
+    if (!pack) return vl(void 0, file);
+    if (await __sameMesh(pack, file)) return;      // a character of this pack: its mesh again
+    let own = __packName(file.split(/[\\/]/).pop().slice(0, -4).replace(/[^A-Za-z0-9_]/g, "_")).toLowerCase();
+    Tt("Where do you want to add the character?", "", [
+      { label: "Cancel" },
+      // (a new one even when another pack has a character of this name - unless that is the very pack it would be saved as)
+      { label: "New Character Pack", onClick: () => vl(void 0, file, !_l().order.some((p) => p.toLowerCase() === own)) },
+      { label: __shown(pack), primary: !0, onClick: () => vl(pack, file) },
+    ]);
+  }
+  async function vl(n, dropped, fresh) {
     let key = n ? n.toLowerCase() : null,
       st = key ? __ST().get(key) : null;
     let e = dropped || (await Ne("pick_file", "psk"));
@@ -27761,10 +27903,12 @@ void main() {
       ar();
       return;
     }
-    if (await __sameMesh(n, e)) return;
-    if ((st && !st.importPack) || (key && __curDirty() && __pkKey().toLowerCase() === key && !A.importPack)) return __pkFail("Import", `${Ve(n)} has unsaved changes. Save it first.`);
+    if (!fresh && (await __sameMesh(n, e))) return;
+    if ((st && !st.importPack) || (key && __ownDirty() && __pkKey().toLowerCase() === key && !A.importPack)) return __pkFail("Import", `${Ve(n)} has unsaved changes. Save it first.`);
     // what is open and not saved is kept: in the pack's waiting list when it goes into the same pack, else in the stash
-    let pend = __snap(),
+    let here = !!key && String(__pkKey() || "").toLowerCase() === key,
+      carry = here ? __tvCarry() : null,
+      pend = here && !__ownDirty() ? null : __snap(),
       old = A.psk,
       was = { entry: A.entry, dupKeep: A.dupKeep, dupLoc: A.dupLoc, dupRef: A.dupRef, importPack: A.importPack },
       ok;
@@ -27785,6 +27929,7 @@ void main() {
     ok &&
         ((A.emptyPack = null),
         Ne("set_setting", "last", { kind: "file", path: A.psk.path, name: ee("charname").value }), ha(ee("charname").value));
+    __tvCarryOn(carry);
     (ar(), __markPacks());
   }
   var wh = (n) => __lpRun(() => __wh0(n));
@@ -28232,14 +28377,75 @@ void main() {
     let so = __savedObj();
     Oi(so && A.psk && so.scale ? so.scale : Pn);
   }
+  // the groups the user made: one list per character pack, so every character of the pack shows them (unsaved ones too)
+  function __tvMade(pack) {
+    let k = String(pack || "").toLowerCase();
+    return (A.tvMade = A.tvMade || {})[k] || (A.tvMade[k] = {});
+  }
+  // a group got another name (to) or was deleted (no to): also for the unsaved characters of the pack that are not open
+  function __tvMadeChange(pkg, grp, to) {
+    let pack = String(__tvPackName() || "").toLowerCase(),
+      fix = (o) => o && o[pkg] && (o[pkg] = to ? o[pkg].map((g) => (g === grp ? to : g)) : o[pkg].filter((g) => g !== grp));
+    [__tvMade(pack), A.tvGroups].forEach(fix);
+    pack && [__ST().get(pack), ...__queueOf(pack)].forEach((st) => st && fix(st.tvGroups));
+  }
+  // the pack got another name / is gone (no to)
+  function __tvMadeMove(from, to, tex) {
+    let k = String(from || "").toLowerCase(),
+      m = (A.tvMade || {})[k];
+    if (!m) return;
+    delete A.tvMade[k];
+    tex && (m = Object.fromEntries(Object.entries(m).map(([p, gs]) => [p.toLowerCase() === tex[0].toLowerCase() ? tex[1] : p, gs])));
+    to && (A.tvMade[String(to).toLowerCase()] = m);
+  }
+  // what the pack's other unsaved characters will put into its package. Shown only: it is changed with that character open
+  // the group a waiting character's textures go to unless they were moved: named after it; none for a saved character without one
+  function __tvStGrp(st) {
+    let gn = String(st.name || "").trim().replace(/[^A-Za-z0-9_]/g, "_");
+    return st.entry && !st.importPack && !(A.tvUtx && (A.tvUtx.items || []).some((i) => (i.group || "").toLowerCase() === gn.toLowerCase())) ? "" : gn;
+  }
+  function __tvWaiting(own) {
+    let pack = __tvPackName(),
+      out = [];
+    pack && __queueOf(pack).forEach((st) => {
+      let who = String(st.name || "").trim(),
+        grp = __tvStGrp(st),
+        from = out.length,
+        used = new Set(),
+        seen = new Set(),
+        add = (p, key, name, kind, use) => {
+          let at = (st.dupLoc || {})[key];
+          if (seen.has(key) || (at && at.pkg !== own.pkg) || (!at && /^(kfgame|fmat):/i.test(key))) return;      // (a game texture is not this character's)
+          let g = (st.texGroups || {})[key];
+          seen.add(key);
+          let to = at ? at.grp : g !== undefined ? g : grp;
+          kind === "tex" && (A.texPool || []).includes(p) && __texLoc(p).grp === to ? 0 : out.push({ p, name, kind, use: use ? [who] : [], who, grp: to });      // (not twice when the open one lists it)
+        };
+      (st.slots || []).forEach((sl) => {
+        __slotRefs(sl).concat((sl.combiner && [sl.combiner.material2, sl.combiner.mask].filter(Boolean)) || []).forEach((p) => used.add(p));
+        (sl.cls === "Shader" || sl.cls === "Combiner") && st.importPack && add(sl.dds || "", "mat:" + sl.material, sl.material, sl.cls === "Combiner" ? "cb" : "sh", !0);
+      });
+      let ex = st.extras || {};
+      [ex.portrait, st.sleevesCustom ? ex.sleeves : null].forEach((p) => p && used.add(p));
+      [...used, ...(st.texPool || [])].forEach(
+        (p) => !__hiddenRef(p) && p !== A.cfg.mask_default && !(st.tvHidden && st.tvHidden.has(p)) && add(p, p, (st.texNames || {})[p] || ds(p), "tex", used.has(p)),
+      );
+      st.importPack && out.length === from && out.push({ who, grp });      // its own group, also while it has no textures
+    });
+    return out;
+  }
   function __tvModel() {
     // folders the user made belong to the open pack only
     let packKey = __tvPackName() || "";
     A.tvGroupsFor !== packKey && ((A.tvGroups = {}), (A.tvGroupsFor = packKey), (A.tvSel = null));
+    A.tvGroups = A.tvGroups || {};
+    packKey && Object.entries(__tvMade(packKey)).forEach(([k, gs]) => (A.tvGroups[k] = [...new Set([...(A.tvGroups[k] || []), ...gs])]));
     let own = __ownTex(),
       items = __tvItems(),
       pk = new Map();
-    pk.set(own.pkg, new Set(own.grp ? [own.grp] : []));
+    // (a new character whose textures were all put in other groups needs none of its own)
+    let ownOut = !!A.importPack && ((l) => l.length > 0 && l.every((p) => __texLoc(p).pkg === own.pkg && __texLoc(p).grp !== own.grp))(__tvOwnFiles(A).concat(A.texPool || []).filter((p) => !/^(kfgame|kfref|fmat|mat):/i.test(p) && p !== A.cfg.mask_default));
+    pk.set(own.pkg, new Set(own.grp && !ownOut ? [own.grp] : []));
     ((A.tvGroups = A.tvGroups || {}),
       Object.keys(A.tvGroups).forEach((k) => (pk.has(k) || pk.set(k, new Set()), (A.tvGroups[k] || []).forEach((g) => pk.get(k).add(g)))),
       items.forEach((p) => {
@@ -28249,7 +28455,9 @@ void main() {
       // a folder stays until the user deletes it, even when everything was moved out
       pk.forEach((gs, k) => (A.tvGroups[k] = [...new Set([...(A.tvGroups[k] || []), ...gs])])));
     let order = [own.pkg, ...[...pk.keys()].filter((k) => k !== own.pkg).sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()))];
-    return { own, items, pk, order };
+    let waiting = __tvWaiting(own);
+    waiting.forEach((w) => w.grp && pk.get(own.pkg).add(w.grp));
+    return { own, items, pk, order, waiting };
   }
   function __tvRender() {
     if (A.switching) return;
@@ -28258,11 +28466,11 @@ void main() {
     if (!A.psk) return void (box.innerHTML = "");
     __tvPackLoad();
     let M = __tvModel();
-    ((A.tvSel && M.pk.has(A.tvSel.pkg) && (!A.tvSel.grp || M.pk.get(A.tvSel.pkg).has(A.tvSel.grp))) || (A.tvSel = { pkg: M.own.pkg, grp: M.own.grp }));
+    ((A.tvSel && M.pk.has(A.tvSel.pkg) && (!A.tvSel.grp || M.pk.get(A.tvSel.pkg).has(A.tvSel.grp))) || (A.tvSel = { pkg: M.own.pkg, grp: M.pk.get(M.own.pkg).has(M.own.grp) ? M.own.grp : "" }));
     // the open character's own folder changed (the package list arrived, another character opened): select it
     let ownKey = M.own.pkg + "/" + M.own.grp;
     A.tvOwnKey !== ownKey && ((A.tvOwnKey = ownKey), (A.tvSel = null));
-    ((A.tvSel && M.pk.has(A.tvSel.pkg) && (!A.tvSel.grp || M.pk.get(A.tvSel.pkg).has(A.tvSel.grp))) || (A.tvSel = { pkg: M.own.pkg, grp: M.own.grp }));
+    ((A.tvSel && M.pk.has(A.tvSel.pkg) && (!A.tvSel.grp || M.pk.get(A.tvSel.pkg).has(A.tvSel.grp))) || (A.tvSel = { pkg: M.own.pkg, grp: M.pk.get(M.own.pkg).has(M.own.grp) ? M.own.grp : "" }));
     let sel = A.tvSel,
       used = __tvUsed(),
       full = new Set(M.items.map((p) => ((l) => l.pkg + "/" + l.grp)(__texLoc(p)))),
@@ -28272,19 +28480,20 @@ void main() {
       changed = new Set(
         [...M.items.filter(__tvUnsaved), ...[...(A.tvHidden || [])].filter((k) => ((A.tvUtx && A.tvUtx.items) || []).some((i) => i.key === k))].flatMap((q) => ((l) => [l.pkg, l.pkg + "/" + l.grp])(__texLoc(q))),
       ),
-      newPkg = (p) => changed.has(p) || (!!A.importPack && p === M.own.pkg && (A.newPacks || []).includes(A.importPack)),
+      newPkg = (p) => changed.has(p) || (p === M.own.pkg && M.waiting.length > 0) || (!!A.importPack && p === M.own.pkg && (A.newPacks || []).includes(A.importPack)),
       newGrp = (p, g) => changed.has(p + "/" + g) || (!!A.importPack && p === M.own.pkg && g === M.own.grp);
+    M.waiting.forEach((w) => (w.name && full.add(M.own.pkg + "/" + w.grp), changed.add(M.own.pkg + "/" + w.grp)));
     M.order.forEach((p) => {
       let shut = (A.tvShut || {})[p];
       tree += `<div class="tn pkg${newPkg(p) ? " mod" : ""}${sel.pkg === p && !sel.grp ? " sel" : ""}" data-pkg="${Ve(p)}" data-grp=""><span class="tri" data-pkg="${Ve(p)}">${shut ? "&#9654;" : "&#9660;"}</span>${Ve(p)}</div>`;
       !shut &&
         [...M.pk.get(p)]
         .sort((a, b) => ((A.tvEdit && A.tvEdit.isNew && A.tvEdit.pkg === p) ? (b === A.tvEdit.grp) - (a === A.tvEdit.grp) : 0) || a.toLowerCase().localeCompare(b.toLowerCase()))
-        .forEach((g) => (tree += `<div class="tn grp${newGrp(p, g) ? " mod" : ""}${full.has(p + "/" + g) ? "" : " empty"}${sel.pkg === p && sel.grp === g ? " sel" : ""}" data-pkg="${Ve(p)}" data-grp="${Ve(g)}">${A.tvEdit && A.tvEdit.pkg === p && A.tvEdit.grp === g ? `<input class="tvedit" value="${Ve(A.tvEdit.text)}" spellcheck="false">` : Ve(g)}</div>`));
+        .forEach((g) => (tree += `<div class="tn grp${newGrp(p, g) ? " mod" : ""}${full.has(p + "/" + g) ? "" : " empty"}${sel.pkg === p && sel.grp === g ? " sel" : ""}" data-pkg="${Ve(p)}" data-grp="${Ve(g)}">${A.tvEdit && !A.tvEdit.tile && A.tvEdit.pkg === p && A.tvEdit.grp === g ? `<input class="tvedit" value="${Ve(A.tvEdit.text)}" spellcheck="false">` : Ve(g)}</div>`));
     });
     let tiles = "";
     !sel.grp &&
-      [...M.pk.get(sel.pkg)].sort().forEach((g) => (tiles += `<div class="tfold${newGrp(sel.pkg, g) ? " mod" : ""}${full.has(sel.pkg + "/" + g) ? "" : " empty"}" data-pkg="${Ve(sel.pkg)}" data-grp="${Ve(g)}"><div class="fic"></div><div class="tnm">${Ve(g)}</div></div>`));
+      [...M.pk.get(sel.pkg)].sort().forEach((g) => (tiles += `<div class="tfold${newGrp(sel.pkg, g) ? " mod" : ""}${full.has(sel.pkg + "/" + g) ? "" : " empty"}" data-pkg="${Ve(sel.pkg)}" data-grp="${Ve(g)}"><div class="fic"></div><div class="tnm">${A.tvEdit && A.tvEdit.tile && A.tvEdit.pkg === sel.pkg && A.tvEdit.grp === g ? `<textarea class="tvedit" rows="1" spellcheck="false">${Ve(A.tvEdit.text)}</textarea>` : Ve(g)}</div></div>`));
     M.items
       .filter((p) => {
         let l = __texLoc(p);
@@ -28293,8 +28502,16 @@ void main() {
       .sort((a, b) => __texName(a).toLowerCase().localeCompare(__texName(b).toLowerCase()))
       .forEach(
         (p) =>
-          (tiles += ((who) => `<div class="ttile k-${__tvKind(p)}${__tvUnsaved(p) ? " mod" : ""}${__tvSelected.has(p) ? " sel" : ""}${who.length ? "" : " unused"}" data-path="${Ve(p)}" data-info="${Ve(__tvThumbPath(p) || p)}" data-use="${Ve(__useText(who))}"><div class="timg" data-thumb="${Ve(__tvThumbPath(p))}"></div><div class="tnm">${Ve(__texName(p))}</div></div>`)(__usedBy(p))),
+          (tiles += ((who) => `<div class="ttile k-${__tvKind(p)}${__tvUnsaved(p) ? " mod" : ""}${__tvSelected.has(p) ? " sel" : ""}${who.length ? "" : " unused"}" data-path="${Ve(p)}" data-info="${Ve(__tvThumbPath(p) || p)}" data-use="${Ve(__useText(who))}"><div class="timg" data-thumb="${Ve(__tvThumbPath(p))}"></div><div class="tnm">${A.tvEdit && A.tvEdit.path === p ? `<textarea class="tvedit" rows="1" spellcheck="false">${Ve(A.tvEdit.text)}</textarea>` : Ve(__texName(p))}</div></div>`)(__usedBy(p))),
       );
+    sel.pkg === M.own.pkg &&
+      M.waiting
+        .filter((w) => w.name && w.grp === sel.grp)
+        .sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()))
+        .forEach(
+          (w) =>
+            (tiles += `<div class="ttile wait k-${w.kind} mod${w.use.length ? "" : " unused"}" data-path="${Ve(w.p)}" data-info="${Ve(w.p)}" data-use="${Ve(__useText(w.use))}"><div class="timg" data-thumb="${Ve(w.p)}"></div><div class="tnm">${Ve(w.name)}</div></div>`),
+        );
     A.tvEditSwap = !0;
     box.innerHTML = `<div class="tvtree" id="tvTree" style="height:${A.tvTreeH || 102}px">${tree}</div><div id="tvSplit"></div><div class="tvgrid" id="tvGrid">${tiles || '<div class="tvempty">This folder is empty</div>'}<div id="tvBand" class="hidden"></div></div>`;
     (A.tvTreeScroll && (ee("tvTree").scrollTop = A.tvTreeScroll), (ee("tvTree").onscroll = () => (A.tvTreeScroll = ee("tvTree").scrollTop)));
@@ -28389,16 +28606,6 @@ void main() {
         }));
     }, 0);
   }
-  function __tvRenameTex(p) {
-    let l = __texLoc(p),
-      base = __texName(p).replace(/\.[A-Za-z0-9]+$/, "");
-    __tvAskName(
-      "Rename texture",
-      base,
-      (v) => (__tvItems().some((x) => x !== p && __texLoc(x).pkg === l.pkg && __texName(x).toLowerCase() === v.toLowerCase()) ? "A texture with this name is already in " + l.pkg : ""),
-      (v) => ((A.texNames[p] = v), A.tvDirty.add(p), Xt()),
-    );
-  }
   // Export: one texture -> a file name (its extension picks the format), several -> a folder + a format.
   // Nothing in the character changes: slots keep pointing at the texture they had.
   // several textures: where to, and which format
@@ -28461,24 +28668,6 @@ void main() {
     c.exists.length && lines.push(`<div style="margin-top:8px">Will replace:</div><div class="small">${c.exists.map(Ve).join("<br>")}</div>`);
     Tt("Export", lines.join(""), [{ label: "CANCEL" }, { label: "EXPORT", primary: !0, onClick: go }]);
   }
-  function __tvRenameMat(p) {
-    let slot = __matSlot(p),
-      base = __texName(p);
-    __tvAskName(
-      "Rename " + (__tvKind(p) === "cb" ? "combiner" : "shader"),
-      base,
-      (v) => (A.slots.some((x) => x !== slot && x.material.toLowerCase() === v.toLowerCase()) || __tvItems().some((x) => x !== p && __isMat(x) && __texName(x).toLowerCase() === v.toLowerCase()) ? "A material with this name already exists." : ""),
-      (v) => {
-        if (slot) {
-          slot.material = v;
-        } else {
-          A.texNames[p] = v;
-          A.tvDirty.add(p);
-        }
-        Xt();
-      },
-    );
-  }
   function __tvNewGroup() {
     let M = __tvModel(),
       pkg = M.own.pkg,
@@ -28486,17 +28675,42 @@ void main() {
       n = "NewGroup",
       i = 1;
     while (have.has(n.toLowerCase())) n = "NewGroup" + ++i;
+    let made = __tvMade(__tvPackName());
+    made[pkg] = [...(made[pkg] || []), n];
     ((A.tvGroups[pkg] = [...(A.tvGroups[pkg] || []), n]), (A.tvSel = { pkg, grp: n }), (A.tvShut = A.tvShut || {}), (A.tvShut[pkg] = !1), (A.tvEdit = { pkg, grp: n, text: n, fresh: !0, isNew: !0 }), Xt(), __tvRender(), ee("tvTree") && (ee("tvTree").scrollTop = 0));
   }
-  function __tvEditStart(pkg, grp) {
-    ((A.tvSel = { pkg, grp }), (A.tvEdit = { pkg, grp, text: grp, fresh: !0 }), __tvRender());
+  // Rename: the name itself becomes the box, as in Explorer. A group: in the list, or on its tile (tile = true)
+  function __tvEditStart(pkg, grp, tile) {
+    (tile || (A.tvSel = { pkg, grp }), (A.tvEdit = { pkg, grp, tile: !!tile, text: grp, fresh: !0 }), __tvRender());
   }
+  // a texture, shader or combiner: on its tile
+  function __tvEditTile(p) {
+    ((A.tvEdit = { path: p, text: __isMat(p) ? __texName(p) : __texName(p).replace(/\.(png|jpe?g|tga|bmp|tiff?|gif|dds)$/i, ""), fresh: !0 }), __tvRender());
+  }
+  // can what is being renamed get this name?
+  function __tvNameFree(e, v) {
+    let low = v.toLowerCase();
+    if (!/^[A-Za-z0-9_]+$/.test(v)) return !1;
+    if (!e.path) return low === e.grp.toLowerCase() || ![...(__tvModel().pk.get(e.pkg) || [])].some((g) => g.toLowerCase() === low);
+    let l = __texLoc(e.path),
+      slot = __matSlot(e.path),
+      bare = (x) => __texName(x).replace(/\.(png|jpe?g|tga|bmp|tiff?|gif|dds)$/i, "").toLowerCase();
+    return !__tvItems().some((x) => x !== e.path && __texLoc(x).pkg === l.pkg && bare(x) === low) && !(slot && A.slots.some((x) => x !== slot && x.material.toLowerCase() === low));
+  }
+  function __tvRenameItem(p, v) {
+    let slot = __matSlot(p);
+    slot ? (slot.material = v) : ((A.texNames[p] = v), A.tvDirty.add(p));
+    __tvSelected.delete(p);
+    Xt();
+  }
+  // a shader / combiner is written into its character's group with every save (only a mod with its textures inside the .ukx keeps it elsewhere)
+  var __tvCanMove = (p) => !__isMat(p) || !!(A.tvUtx && A.tvUtx.internal);
   function __tvRenameGroup(pkg, grp, v) {
     (__tvItems().forEach((p) => {
       let l = __texLoc(p);
-      l.pkg === pkg && l.grp === grp && (__noteMoved(p), (A.texGroups[p] = v), A.tvDirty.add(p));
+      l.pkg === pkg && l.grp === grp && __tvCanMove(p) && (__noteMoved(p), (A.texGroups[p] = v), A.tvDirty.add(p));
     }),
-      (A.tvGroups[pkg] = (A.tvGroups[pkg] || []).map((g) => (g === grp ? v : g))),
+      __tvMadeChange(pkg, grp, v),
       A.tvSel && A.tvSel.grp === grp && (A.tvSel.grp = v),
       Xt());
   }
@@ -28505,41 +28719,63 @@ void main() {
     if (!e) return;
     A.tvEdit = null;
     let v = (e.text || "").trim(),
-      M = __tvModel(),
-      ok = v && /^[A-Za-z0-9_]+$/.test(v) && (v.toLowerCase() === e.grp.toLowerCase() || ![...M.pk.get(e.pkg)].some((g) => g.toLowerCase() === v.toLowerCase()));
-    ok && v !== e.grp ? __tvRenameGroup(e.pkg, e.grp, v) : __tvRender();
+      was = e.path ? __texName(e.path) : e.grp;
+    if (!v || v === was || v === e.text0 || !__tvNameFree(e, v)) return __tvRender();
+    e.path ? __tvRenameItem(e.path, v) : __tvRenameGroup(e.pkg, e.grp, v);
   }
   function __tvEditWire(box) {
     let e = A.tvEdit;
     if (!e) return void (A.tvEditSwap = !1);
     let inp = box.querySelector(".tvedit");
     if (!inp) return void ((A.tvEdit = null), (A.tvEditSwap = !1));
+    e.text0 === void 0 && (e.text0 = e.text);
+    let fit = () => {
+      // the box on a tile grows with the name
+      inp.tagName === "TEXTAREA" && ((inp.style.height = "0"), (inp.style.height = inp.scrollHeight + 2 + "px"));
+      inp.classList.toggle("bad", !!e.text.trim() && !__tvNameFree(e, e.text.trim()));      // red: the name is taken
+    };
     (inp.focus(), e.fresh ? (inp.select(), (e.fresh = !1)) : inp.setSelectionRange(inp.value.length, inp.value.length), (A.tvEditSwap = !1));
     ["mousedown", "mouseup", "click", "dblclick", "contextmenu"].forEach((t) => inp.addEventListener(t, (ev) => ev.stopPropagation()));
     inp.oninput = () => {
       let c = inp.value.replace(/[^A-Za-z0-9_]/g, "");
-      (c !== inp.value && (inp.value = c), (e.text = c));
+      (c !== inp.value && (inp.value = c), (e.text = c), fit());
     };
     inp.onkeydown = (ev) => {
       ev.stopPropagation();
-      ev.key === "Enter" ? (ev.preventDefault(), __tvEditCommit()) : ev.key === "Escape" && (ev.preventDefault(), (e.text = e.grp), __tvEditCommit());
+      if (ev.key === "Enter") return void (ev.preventDefault(), inp.classList.contains("bad") || __tvEditCommit());
+      ev.key === "Escape" && (ev.preventDefault(), (e.text = e.text0), __tvEditCommit());
     };
     inp.onblur = () => {
       A.tvEditSwap || A.tvEdit !== e || __tvEditCommit();
     };
+    fit();
     inp.scrollIntoView({ block: "nearest" });
   }
+  // a click anywhere else takes the name, as in Explorer
+  document.addEventListener(
+    "mousedown",
+    (ev) => {
+      let e = A.tvEdit;
+      e && !(ev.target.classList && ev.target.classList.contains("tvedit")) && setTimeout(() => A.tvEdit === e && !e.fresh && __tvEditCommit(), 0);
+    },
+    !0,
+  );
   document.addEventListener("keydown", (ev) => {
     if (ev.key !== "F2" || ev.repeat) return;
     let a = document.activeElement;
     if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return;
     let v = ee("texViewer");
     if (!v || !v.offsetParent || (ee("kfDialog") && getComputedStyle(ee("kfDialog")).display !== "none")) return;
+    if (A.locked) return;
+    let one = __tvSelected.size === 1 ? [...__tvSelected][0] : null;
+    if (one) return void (ev.preventDefault(), __tvEditTile(one));      // the selected texture, else the open group
     let t = A.tvSel;
     if (!t || !t.grp) return;
-    (ev.preventDefault(), __ownTex().pkg.toLowerCase() === t.pkg.toLowerCase() && __tvEditStart(t.pkg, t.grp));
+    (ev.preventDefault(), __ownTex().pkg.toLowerCase() === t.pkg.toLowerCase() && !__tvWaitIn(t.pkg, t.grp).length && __tvEditStart(t.pkg, t.grp));
   });
-  function __tvFolderMenu(x, y, pkg, grp) {
+  // the unsaved characters (not the open one) whose textures are in a group
+  var __tvWaitIn = (pkg, grp) => ((own) => (own.pkg === pkg ? [...new Set(__tvWaiting(own).filter((w) => w.grp === grp).map((w) => w.who))] : []))(__ownTex());
+  function __tvFolderMenu(x, y, pkg, grp, tile) {
     let own = __ownTex().pkg.toLowerCase() === pkg.toLowerCase(),
       say = (m) => Tt("Texture viewer", `<div class="small">${m}</div>`, [{ label: "OK", primary: !0 }]);
     if (!grp)
@@ -28548,6 +28784,8 @@ void main() {
         ["Rename", () => say("A texture package is renamed or deleted from the character pack menu (right-click the pack list in the 3D view).")],
         ["Delete", () => say("A texture package is renamed or deleted from the character pack menu (right-click the pack list in the 3D view).")],
       ]);
+    let other = __tvWaitIn(pkg, grp),
+      theirs = () => say(`${Ve(grp)} is used by ${other.map(Ve).join(", ")}, which is not saved yet. Save the character pack first.`);
     Bv(x, y, [
       ["New Group", __tvNewGroup],
       [
@@ -28555,17 +28793,20 @@ void main() {
         () =>
           !own
             ? say("Only folders of this character's own texture package can be changed.")
-            : __tvEditStart(pkg, grp),
+            : other.length
+            ? theirs()
+            : __tvEditStart(pkg, grp, tile),
       ],
       [
         "Delete",
         async () => {
           if (!own) return say("Only folders of this character's own texture package can be changed.");
+          if (other.length) return theirs();
           let inside = __tvItems().filter((p) => {
             let l = __texLoc(p);
             return l.pkg === pkg && l.grp === grp;
           });
-          if (!inside.length) return ((A.tvGroups[pkg] = (A.tvGroups[pkg] || []).filter((g) => g !== grp)), (A.tvSel = null), Xt());
+          if (!inside.length) return (__tvMadeChange(pkg, grp), (A.tvSel = null), Xt());
           let others = await __othersUsing(inside);
           Tt(
             "Delete group",
@@ -28576,7 +28817,7 @@ void main() {
                 label: "YES",
                 primary: !0,
                 onClick: () => {
-                  ((A.tvGroups[pkg] = (A.tvGroups[pkg] || []).filter((g) => g !== grp)), (A.tvSel = null));
+                  (__tvMadeChange(pkg, grp), (A.tvSel = null));
                   inside.length ? __tvDeleteSilently(inside) : Xt();
                 },
               },
@@ -28882,7 +29123,7 @@ void main() {
     if (here && here.closest && here.closest("#vLinesP") && window.__vImportWavs) return void window.__vImportWavs(wavs);
     let psk = (paths || []).find((p) => /\.psk$/i.test(p)),
       at = psk && document.elementFromPoint(x, y);
-    if (psk && at && at.closest && at.closest("#p3d") && A.cfg.kf_ok) return void vl(A.emptyPack || void 0, psk);
+    if (psk && at && at.closest && at.closest("#p3d") && A.cfg.kf_ok) return void __dropPsk(psk);
     let imgs = (paths || []).filter((p) => __imgExt.test(p)),
       t = window.__tvOver ? { kind: "viewer" } : __dropTarget(x, y);
     if (!imgs.length || !t) return;
@@ -28936,8 +29177,8 @@ void main() {
     const root = () => ee("texViewer"),
       overFolder = (ev) => {
         let el = document.elementFromPoint(ev.clientX, ev.clientY),
-          f = el && el.closest && el.closest(".tn.grp, .tfold");
-        return f && f.dataset.grp ? f : null;
+          f = el && el.closest && el.closest(".tn.grp, .tn.pkg, .tfold");      // (the package's own line: into no group)
+        return f || null;
       };
     document.addEventListener("mousedown", (ev) => {
       if (ev.button !== 0 || !ev.target.closest) return;
@@ -28950,6 +29191,7 @@ void main() {
       if (tri) return ((A.tvShut = A.tvShut || {}), (A.tvShut[tri.dataset.pkg] = !A.tvShut[tri.dataset.pkg]), __tvRender(), void ev.preventDefault());
       let g = ev.target.closest("#tvGrid"),
         tile = ev.target.closest(".ttile");
+      if (tile && tile.classList.contains("wait")) return void ev.preventDefault();      // another unsaved character's
       if (!g) {
         let tn = ev.target.closest(".tvtree .tn");
         tn && (tn.classList.contains("all") ? 0 : __tvOpenFolder(tn.dataset.pkg, tn.dataset.grp));
@@ -28957,7 +29199,7 @@ void main() {
       }
       if (tile) {
         let p = tile.dataset.path;
-        let order = [...g.querySelectorAll(".ttile")].map((t) => t.dataset.path);
+        let order = [...g.querySelectorAll(".ttile:not(.wait)")].map((t) => t.dataset.path);
         if (ev.shiftKey && A.tvAnchor && order.includes(A.tvAnchor)) {
           let a = order.indexOf(A.tvAnchor),
             z2 = order.indexOf(p);
@@ -28989,7 +29231,7 @@ void main() {
       (band.classList.remove("hidden"), Object.assign(band.style, { left: x1 + "px", top: y1 + "px", width: x2 - x1 + "px", height: y2 - y1 + "px" }));
       __tvSelected.clear();
       st.base.forEach((p) => __tvSelected.add(p));
-      g.querySelectorAll(".ttile").forEach((t) => {
+      g.querySelectorAll(".ttile:not(.wait)").forEach((t) => {
         let l = t.offsetLeft,
           tp = t.offsetTop;
         l + t.offsetWidth >= x1 && l <= x2 && tp + t.offsetHeight >= y1 && tp <= y2 && __tvSelected.add(t.dataset.path);
@@ -29058,7 +29300,7 @@ void main() {
         root().querySelectorAll(".drop").forEach((x) => x.classList.remove("drop"));
         let f = overFolder(ev);
         if (f && f.dataset.pkg.toLowerCase() === __ownTex().pkg.toLowerCase()) {
-          [...__tvSelected].forEach((p) => __texLoc(p).own && (__noteMoved(p), (A.texGroups[p] = f.dataset.grp), A.tvDirty.add(p)));
+          [...__tvSelected].forEach((p) => __texLoc(p).own && __tvCanMove(p) && (__noteMoved(p), (A.texGroups[p] = f.dataset.grp), A.tvDirty.add(p)));
           (__tvSelected.clear(), Xt());
         }
       }
@@ -29073,6 +29315,7 @@ void main() {
       ev.preventDefault();
       let tile = ev.target.closest(".ttile"),
         fold = ev.target.closest(".tn.grp, .tn.pkg, .tfold");
+      if (tile && tile.classList.contains("wait")) return tile.classList.contains("k-tex") ? Bv(ev.clientX, ev.clientY, [["Export", () => __tvExport([tile.dataset.path])]]) : void 0;
       if (tile) {
         let p = tile.dataset.path;
         __tvSelected.has(p) || (__tvSelected.clear(), __tvSelected.add(p), __tvMark());
@@ -29084,11 +29327,11 @@ void main() {
           ...(sel.length === 1 && texs.length === 1 ? [["Properties", () => __tvProps(texs[0])]] : []),
           ...(sel.length === 1 && texs.length === 1 && __texLoc(texs[0]).own ? [["Reimport", () => __tvReimport(texs[0])]] : []),
           ...(texs.length ? [[texs.length > 1 ? "Export " + texs.length + " textures" : "Export", () => __tvExport(texs)]] : []),
-          ...(sel.length === 1 ? [["Rename", () => (__isMat(sel[0]) ? __tvRenameMat(sel[0]) : __tvRenameTex(sel[0]))]] : []),
+          ...(sel.length === 1 ? [["Rename", () => __tvEditTile(sel[0])]] : []),
           ["Delete", () => __tvDelete(sel)],
         ]);
       }
-      if (fold) return __tvFolderMenu(ev.clientX, ev.clientY, fold.dataset.pkg, fold.dataset.grp);
+      if (fold) return __tvFolderMenu(ev.clientX, ev.clientY, fold.dataset.pkg, fold.dataset.grp, fold.classList.contains("tfold"));
       // empty space: the folder list offers New Group, the texture area offers Import Texture
       if (ev.target.closest("#tvTree")) return Bv(ev.clientX, ev.clientY, [["New Group", __tvNewGroup]]);
       Bv(ev.clientX, ev.clientY, [["Import Texture ...", __tvPickImport]]);
@@ -29137,16 +29380,16 @@ void main() {
     let w = ee("detailPop");
     if (!__pop || !w) return;
     if (!__pop.foreign && !A.slots.includes(__pop.slot)) return __popClose();      // another character was opened
-    w.querySelector(".phead span").textContent = __pop.foreign ? __pop.name : __pop.slot.material;
+    w.querySelector(".phead span").textContent = __pop.foreign ? __pop.name : __pop.slot.label || __pop.slot.material;
     Hf(w.querySelector("#effects"), __pop.slot);
     w.querySelector(".popnote").textContent = __pop.foreign ? (__pop.users.length ? "View only. Open " + __pop.users[0] + " to change it." : "View only: no model uses it.") : "";
   }
   document.addEventListener("dblclick", (ev) => {
-    let t = ev.target.closest && ev.target.closest(".ttile.k-sh, .ttile.k-cb");
+    let t = ev.target.closest && ev.target.closest(".ttile.k-sh:not(.wait), .ttile.k-cb:not(.wait)");
     t && __popOpen(t.dataset.path);
   });
   function __tvMark() {
-    document.querySelectorAll("#tvGrid .ttile").forEach((t) => t.classList.toggle("sel", __tvSelected.has(t.dataset.path)));
+    document.querySelectorAll("#tvGrid .ttile:not(.wait)").forEach((t) => t.classList.toggle("sel", __tvSelected.has(t.dataset.path)));
   }
 
   // drag a character pack onto another one in the dropdown: Merge / Duplicate
@@ -29278,20 +29521,31 @@ void main() {
     __markPacks();
   }
   var __queueOf = (key) => ((A.queue = A.queue || {}), (A.queue[String(key).toLowerCase()] = A.queue[String(key).toLowerCase()] || []));
+  // (a character waits there once)
+  function __qPush(key, st) {
+    let q = __queueOf(key),
+      i = q.findIndex((w) => String(w.name).trim().toLowerCase() === String(st.name).trim().toLowerCase());
+    i < 0 ? q.push(st) : (q[i] = st);
+  }
   // open a character that was added to a pack and is not saved yet; the one that was open waits instead
   function __openWaiting(pack, name) {
     let key = String(pack || "").toLowerCase(),
       q = __queueOf(key),
       i = q.findIndex((w) => w.name === name);
     if (i < 0 || __ST().has(key) || A.busy) return ar();
-    let [w] = q.splice(i, 1);
+    let [w] = q.splice(i, 1),
+      same = String(__pkKey() || "").toLowerCase() === key,
+      carry = same ? __tvCarry() : null,
+      waits = !same || __ownDirty();
     __ST().set(key, w);
-    __restore(key, !0);              // what was open goes to the stash under the same key ...
+    __restore(key, waits);           // what was open goes to the stash under the same key ...
+    __tvCarryOn(carry);
     let back = __ST().get(key);
     __ST().delete(key);
-    back && q.push(back);            // ... and from there to the waiting list
+    back && __qPush(key, back);      // ... and from there to the waiting list
     ar();
-    __markPacks();
+    Xt();
+    _updDirty();
   }
   // the job that adds a waiting character to its pack, built from what was kept of it
   // the game's sleeves chosen for a character (the ones shown when nothing was chosen)
@@ -29303,7 +29557,7 @@ void main() {
     let d = st.dupRef,
       keep = !!(st.dupKeep && d && !d.copy && d.refs.length && d.refs.every(Boolean) && JSON.stringify(st.slots.map(Uf)) === d.snap);
     return Object.assign(
-      { mode: "add", pack_ukx: n, tex_pkg: qf(n), character: String(st.name || "").trim().replace(/[^A-Za-z0-9_]/g, "_"), slots: st.slots.map(Uf), portrait: st.extras.portrait, sleeves: st.sleevesCustom ? st.extras.sleeves : null, sleeves_ref: __slRef(st), scale: st.scale, keep_names: !!st.dupKeep, psk: st.psk.path },
+      { mode: st.entry && !st.importPack ? "save" : "add", pack_ukx: n, tex_pkg: qf(n), character: st.entry && !st.importPack ? st.entry.mesh.split(".").pop() : String(st.name || "").trim().replace(/[^A-Za-z0-9_]/g, "_"), slots: st.slots.map(Uf), portrait: st.extras.portrait, sleeves: st.sleevesCustom ? st.extras.sleeves : null, sleeves_ref: __slRef(st), scale: st.scale, keep_names: !!st.dupKeep, psk: st.psk.path, ...__tvPlaces(st, qf(n)) },
       keep ? { ref_finals: d.refs, ref_pkgs: [...new Set(d.refs.map((r) => r.split(".")[0]))] } : {},
     );
   }
@@ -30193,7 +30447,7 @@ void main() {
         se.lastBox !== se.box.clientWidth + "x" + se.box.clientHeight && Mh(),
         se.renderer.render(se.scene, se.camera)));
   }
-  const APP_VERSION = "0.4";      // the release number shown in the Log
+  const APP_VERSION = "0.4.1";      // the release number shown in the Log
   (async () => (
     ml(),
     np(),

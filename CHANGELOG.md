@@ -1,5 +1,32 @@
 # Changelog
 
+## KF1CMT 0.4.1
+
+**New**
+
+*Model*
+- Drag a `.psk` into the 3D view and the tool asks whether to add it to the open character pack or to a new one.
+- Models can have up to 60,000 triangles.
+- Material slots always show the names from your `.psk`. Saving no longer changes them.
+
+*Texture Viewer*
+- In packs with two or more characters, your own texture groups and the textures you move between them are saved. Textures shared by several characters can sit directly in the package.
+- Rename textures and groups in place, like in Explorer. F2 works too.
+
+**Changed**
+- Pictures converted to DXT look sharper. The file size stays the same.
+- Exports go into a folder with the character's or collection's name, with `Client Sided` or `Server Perk` inside.
+- New voicelines appear in the normal voiceline list, and numbers sort correctly (9, 10, 11).
+- The unsaved changes warning has a Quit button instead of Confirm.
+
+**Fixed**
+- Texture groups disappeared when switching to another character in the same pack.
+- Changing a character's skins, portrait or sleeves and saving didn't update all of its mods and collections.
+- A new character could be listed twice in the character menu.
+- Some characters with unsaved changes weren't yellow in the character menu.
+- Reimporting a `.psk` after saving could lose its textures.
+- Large models failed to save in character packs.
+
 ## KF1CMT 0.4
 
 **New**

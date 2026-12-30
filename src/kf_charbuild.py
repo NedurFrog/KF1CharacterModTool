@@ -47,6 +47,20 @@ class BuildError(Exception):
 import kf_vfs                    # noqa: E402  (game data read in memory)
 
 
+MAX_TRIANGLES = 60000
+MAX_WEDGES = 60000                  # vertices, one more for every UV seam: the mesh format counts them with 16 bits (65,535), and importing adds some
+
+
+def too_big(label, psk):
+    """Why a mesh is too big for Killing Floor, or None."""
+    n = lambda v: format(v, ",")
+    if len(psk["faces"]) > MAX_TRIANGLES:
+        return "Too many polygons: %s has %s triangles. The limit is %s." % (label, n(len(psk["faces"])), n(MAX_TRIANGLES))
+    if len(psk["wedges"]) > MAX_WEDGES:
+        return "Too many vertices: %s has %s, UV seams included. The limit is %s." % (label, n(len(psk["wedges"])), n(MAX_WEDGES))
+    return None
+
+
 def read_psk(path):
     """Returns dict(points, wedges(point,u,v,mat), faces(w0,w1,w2,mat), materials, bones, foot_z)."""
     b = kf_vfs.read_bytes(path)
@@ -131,8 +145,9 @@ def check(job):
     except (OSError, BuildError) as e:
         errors.append(str(e))
         psk = None
-    if psk and len(psk["faces"]) > 50000:
-        errors.append("Too many polygons: %s triangles (limit 50,000)." % format(len(psk["faces"]), ","))
+    big = psk and too_big(kf_vfs.display_name(job["psk"]), psk)
+    if big:
+        errors.append(big)
     for s in job.get("slots", []):
         if not s.get("dds"):
             errors.append("Material '%s' has no diffuse texture." % s["material"])

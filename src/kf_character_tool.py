@@ -32,7 +32,6 @@ import kf_vfs                    # noqa: E402
 import kf_voice                  # noqa: E402
 import kf_compile                # noqa: E402
 
-MAX_TRIANGLES = 50000
 
 
 
@@ -1091,7 +1090,17 @@ class Api:
                     [pk.name(e["name"]) for e in pk.exports if e["outer"] == 0 and pk.class_name(e) == "Texture"]
                 names.sort(key=lambda n: not n.lower().startswith(mesh.lower() + "_"))      # its own first
                 for key, pat in (("portrait", r"_portrait\d*$"), ("sleeves", r"firstpersonsleeves|_1stp$")):
+                    saved = self._look(entry["mesh"], key)
+                    if saved:
+                        entry[key] = saved
+                        continue
                     n = next((n for n in names if re.search(pat, n, re.I)), None)
+                    if not n or not n.lower().startswith(mesh.lower() + "_"):      # its own, in whichever group it was put
+                        own = next((p for p in (pk.path(k) for k, e in enumerate(pk.exports, 1) if pk.class_name(e) == "Texture")
+                                    if p.split(".")[-1].lower().startswith(mesh.lower() + "_") and re.search(pat, p, re.I)), None)
+                        if own:
+                            entry[key] = tex_pkg + "." + own
+                            continue
                     if n:
                         entry[key] = ".".join(filter(None, (tex_pkg, group, n)))
         return entry
@@ -1112,7 +1121,7 @@ class Api:
         def work():
             try:
                 say("=== %s %s in %s ===" % (what, job["character"], job["pack_ukx"]))
-                kf_pack.change_pack(job, say)
+                self._pack_change(job, say)
                 if job["mode"] in ("add", "save"):
                     self._sleeves_saved("%s.%s" % (job["pack_ukx"], job["character"]), job, say)
                 if job["mode"] == "delete":          # vanilla characters it replaced go back to the game's own
@@ -1134,6 +1143,285 @@ class Api:
         threading.Thread(target=work, daemon=True).start()
         return {"started": True}
 
+    _MOVED = {}                                     # texture path (lower case) -> where a save put it since the page loaded it
+
+    def _pack_change(self, job, say):
+        """change_pack, then every texture goes to the group the Texture Viewer shows it in (job["places"]) and the
+        deleted ones leave (job["drops"]). Both packages are as before when anything of it fails."""
+        import kf_journal
+        import kf_pack
+        kf, tex = cm.KF_DIR, job["tex_pkg"]
+        utx = os.path.join(kf, "Textures", tex + ".utx")
+        ukx = os.path.join(kf, "Animations", job["pack_ukx"] + ".ukx")
+        head = (kf_vfs.GAME + tex + ".").lower()
+        inside = lambda: {p.partition(".")[2].lower(): p.partition(".")[2] for p in kf_pack.texture_paths(utx, tex)}
+        if job["mode"] == "delete" or not os.path.isfile(utx):
+            return kf_pack.change_pack(job, say)
+
+        def now(p):                                 # a texture that another character's save moved a moment ago
+            if isinstance(p, str) and p.lower().startswith(head):
+                for _ in range(20):
+                    if p[len(head):].lower() in have or p.lower() not in self._MOVED:
+                        break
+                    p = self._MOVED[p.lower()]
+            return p
+        have = inside()
+        fix = lambda v: {now(k): fix(x) for k, x in v.items()} if isinstance(v, dict) else [fix(x) for x in v] if isinstance(v, list) else now(v)
+        job = fix(job)
+        char = job["character"]
+        # what the other characters use of this one's group must outlive its save
+        usage = {k: [m for m in v if m.lower() != char.lower()] for k, v in self.pack_usage(job["pack_ukx"])["usage"].items()}
+        if job["mode"] == "save":
+            job["extras"] = [(kf_vfs.GAME + tex + "." + p, self._flags_of(utx, p)) for low, p in have.items()
+                             if low.startswith(char.lower() + ".") and usage.get((tex + "|" + p.split(".")[-1]).lower())
+                             and kf_gamedata.export_class(kf, tex + "." + p) == "Texture"]
+        users = self._users_of(tex)
+        before = kf_pack.sigs_mats(ukx, char) if job["mode"] == "save" else []
+        with kf_journal.note(kf, remove=[], copy=sorted({p for p in [utx, ukx] + users if os.path.isfile(p)})) as note:
+            try:
+                kf_pack.change_pack(job, say)
+                self._arrange(job, tex, utx, users, inside(), say)
+                if before:
+                    self._skins_saved("%s.%s" % (job["pack_ukx"], char), before, kf_pack.sigs_mats(ukx, char), say)
+                self._look_saved("%s.%s" % (job["pack_ukx"], char), job, say)
+                if all(s.get("label") for s in job["slots"]):
+                    kf_paths.remember_slots("%s.%s" % (job["pack_ukx"], char), [s["label"] for s in job["slots"]])
+            except BaseException:
+                note.restore()
+                kf_vfs._mem.clear()
+                kf_compile.clear_memory()
+                raise
+
+    def _look_saved(self, mesh_ref, job, say):
+        """The portrait / own sleeves are other textures than before: the mods and .upl lines of the character that named the
+        old ones name the new ones. One with a portrait of its own choice stays as it is."""
+        kf, key, was, made = cm.KF_DIR, kf_paths._sleeve_key(mesh_ref), job.get("was") or {}, job.get("_made") or {}
+
+        def final(p):                               # where a texture of the job is now
+            if not p:
+                return None
+            ref = made.get(p.lower()) or (p[len(kf_vfs.GAME):] if p.startswith(kf_vfs.GAME) else None)
+            return ref and self._MOVED.get((kf_vfs.GAME + ref).lower(), kf_vfs.GAME + ref)[len(kf_vfs.GAME):]
+        new = {k: final(job.get(k)) for k in ("portrait", "sleeves")}
+        kf_paths.remember_look(mesh_ref, new)
+        old = {k: (final(was.get(k)) or "").lower() for k in new}
+        change = {prop: ((lambda now, k=k: now == old[k]), new[k]) for k, prop in (("portrait", "Portrait"), ("sleeves", "SleeveTexture"))
+                  if old[k] and new[k] and new[k].lower() != old[k]}
+        if "SleeveTexture" in change:
+            kf_paths.remember_sleeves(mesh_ref, None)
+        self._retarget(mesh_ref, change, "new " + " and ".join(k for k, prop in (("portrait", "Portrait"), ("sleeves", "SleeveTexture")) if prop in change), say)
+
+    def _skins_saved(self, mesh_ref, before, now, say):
+        """A slot uses another texture than before (the shared one, or one of its own again): the mods and .upl lines of the
+        character that named the old one are changed. One with skins of its own choice stays as it is."""
+        def two(mats):
+            mats = [self._MOVED.get((kf_vfs.GAME + (m or "")).lower(), kf_vfs.GAME + (m or ""))[len(kf_vfs.GAME):] for m in mats]
+            return [mats[0], mats[1] if len(mats) > 1 else mats[0]]
+        old, new = [m.lower() for m in two(before)], two(now)
+        if old == [m.lower() for m in new]:
+            return
+
+        change = {prop: ((lambda now, i=i: now == old[i]), new[i]) for i, prop in enumerate(("BodySkinName", "FaceSkinName")) if old[i] != new[i].lower()}
+        self._retarget(mesh_ref, change, "new textures", say)
+
+    def _retarget(self, mesh_ref, change, what, say):
+        """A character's own values in every mod and collection that holds it, and in its .upl lines. change: {"Portrait" /
+        "BodySkinName" / "FaceSkinName" / "SleeveTexture": (is this value, lower case, to be changed?, new reference)}.
+        Read back from the .u, changed there, compiled in one run; nothing else of them is touched."""
+        if not change:
+            return
+        kf, key = cm.KF_DIR, kf_paths._sleeve_key(mesh_ref)
+        same = lambda m: "." in (m or "") and kf_paths._sleeve_key(m) == key
+        packs, records, species = kf_gamedata.custom_packages(kf), {}, set()
+        for stem, path in packs.items():
+            for rec in kf_gamedata.package_records(path):
+                if same(rec.get("mesh")):
+                    records.setdefault(stem, set()).add(rec["record"].lower())
+                    species.add((rec.get("species") or "").split(".")[-1].lower())
+        system, upls = os.path.join(kf, "System"), {}
+        for f in sorted(os.listdir(system), key=str.lower):
+            if f.lower().endswith(".upl"):
+                with open(os.path.join(system, f), "rb") as fh:
+                    lines = fh.read().decode("latin-1").split("\n")
+                hit = [i for i, ln in enumerate(lines) if same((re.search(r"\bMesh=([\w.]+)", ln, re.I) or [None, ""])[1])]
+                if hit:
+                    upls[f] = (lines, hit)
+                    species |= {(re.search(r"\bspecies=([\w.]+)", lines[i], re.I) or [None, ""])[1].split(".")[-1].lower() for i in hit}
+        species.discard("")
+
+        def record(text):
+            for prop, (stale, new) in change.items():
+                if prop != "SleeveTexture":
+                    text = re.sub(r"(\b%s\s*=\s*(?:string\()?(?:\w+'|\"))([\w.]+)" % prop,
+                                  lambda m: m.group(1) + new if stale(m.group(2).lower()) else m.group(0), text, flags=re.I)
+            return text
+
+        def sleeve(text):
+            stale, new = change["SleeveTexture"]
+            line = re.compile(r"^[ \t]*SleeveTexture\s*=\s*\w+'([\w.]*)'[^\n]*\n", re.I | re.M)
+            now = line.search(text)
+            if not stale(now.group(1).lower() if now else "") or not re.search(r"^defaultproperties\s*\{", text, re.I | re.M):
+                return text
+            text = re.sub(r"(^defaultproperties\s*\{[ \t]*\n)", lambda m: m.group(1) + "    SleeveTexture=%s\n" % kf_compile.material_literal(kf, new),
+                          line.sub("", text), count=1, flags=re.I | re.M)
+            load = '#exec obj load file="%s.utx"' % new.split(".")[0]
+            if kf_compile.is_official_sleeves(new) and load.lower() not in text.lower():
+                text = re.sub(r"(^class\s[^;]*;[ \t]*\n)", lambda m: m.group(1) + load + "\n", text, count=1, flags=re.I | re.M)
+            return text
+
+        texts = {}
+        for stem, path in sorted(packs.items()):
+            pkg = os.path.splitext(os.path.basename(path))[0]
+            try:
+                exps = kf_ukxmesh.package_index(path)[2]
+            except Exception:  # noqa: BLE001
+                continue
+            mine = {e[1].lower() for e in exps if e[0] == "Class"} & species if "SleeveTexture" in change else set()
+            if stem not in records and not mine:
+                continue
+            files = {f: c.replace("\r\n", "\n") for f, c in kf_compile.decompile_u(kf, pkg).items()}
+            done = {}
+            for f, c in files.items():
+                name = os.path.splitext(f)[0].lower()
+                done[f] = record(c) if name in records.get(stem, ()) else sleeve(c) if name in mine else c
+            if done == files:
+                continue
+            if any(e[0] in ("SkeletalMesh", "Texture", "Sound", "StaticMesh", "MeshAnimation") for e in exps):
+                say("  ! %s.u holds models, textures or sounds of its own, so it can't be compiled again: it keeps its old look" % pkg)
+                continue
+            texts[pkg] = {f: kf_compile.heal_refs(kf, c) for f, c in done.items()}
+        if texts:
+            say("=== %s: %s ===" % (", ".join(sorted(texts, key=str.lower)), what))
+            self._compile_texts(texts, [], what, say)
+        for f, (lines, hit) in upls.items():
+            was = list(lines)
+            for i in hit:
+                for prop, keys in (("Portrait", "(?:Locked)?Portrait"), ("BodySkinName", "BodySkin"), ("FaceSkinName", "FaceSkin")):
+                    if prop in change:
+                        stale, new = change[prop]
+                        lines[i] = re.sub(r"\b(%s=)([\w.]+)" % keys, lambda m: m.group(1) + new if stale(m.group(2).lower()) else m.group(0), lines[i], flags=re.I)
+            if lines != was:
+                with open(os.path.join(system, f), "wb") as fh:
+                    fh.write("\n".join(lines).encode("latin-1"))
+                say("  %s: %s" % (f, what))
+
+    def _compile_texts(self, texts, pkgs, shown, say):
+        """Compiles the packages of `texts` ({package: {file: class text}}) and `pkgs` (from their own sources) in one run: all or none."""
+        kf = cm.KF_DIR
+        every = sorted(texts, key=str.lower) + pkgs
+        say("  compiling %s" % ", ".join(every))
+        with kf_compile.scratch_sources(kf, list(texts), say):
+            for pkg, files in texts.items():
+                cls_dir = os.path.join(kf, pkg, "Classes")
+                if os.path.isdir(cls_dir):           # the user's own: saved above, it comes back afterwards
+                    shutil.rmtree(cls_dir)
+                os.makedirs(cls_dir)
+                for f, c in files.items():
+                    with open(os.path.join(cls_dir, f), "w", encoding="latin-1", newline="") as fh:
+                        fh.write(c)
+                say("  %s.u: %s" % (pkg, shown))
+            kf_compile.compile_packages(kf, every, say)
+
+    @staticmethod
+    def _flags_of(utx, path):
+        props = object_props(utx, path.split(".")[-1])[1]
+        return {f: bool(props.get(f)) for f in TEXTURE_FLAGS}
+
+    def _users_of(self, tex):
+        """The .ukx and .utx files (not the game's own) that take textures out of Textures\\<tex>.utx."""
+        import kf_pack
+        out = []
+        for sub, ext, official in (("Animations", ".ukx", kf_compile.is_official_ukx), ("Textures", ".utx", kf_compile.is_official_utx)):
+            d = os.path.join(cm.KF_DIR, sub)
+            for f in sorted(os.listdir(d), key=str.lower):
+                stem = os.path.splitext(f)[0]
+                if not f.lower().endswith(ext) or official(stem) or (ext == ".utx" and stem.lower() == tex.lower()):
+                    continue
+                try:
+                    if kf_pack.imports_package(os.path.join(d, f), tex):
+                        out.append(os.path.join(d, f))
+                except Exception:  # noqa: BLE001  - a file that can't be read names nothing
+                    pass
+        return out
+
+    def _arrange(self, job, tex, utx, users, have, say):
+        """The group moves and deletions of a pack save; the meshes, mods and .upl lines that name a moved texture follow."""
+        import kf_pack
+        kf, head = cm.KF_DIR, (kf_vfs.GAME + tex + ".").lower()
+        made = {k: v.partition(".")[2].lower() for k, v in (job.get("_made") or {}).items()}
+        moves, names = {}, {}
+        for p, group in (job.get("places") or {}).items():
+            low = made.get(p.lower()) or (p[len(head):].lower() if p.lower().startswith(head) else None)
+            if not low or low not in have or (group and not re.match(r"^[A-Za-z0-9_]+$", group)):
+                continue
+            if have[low].rpartition(".")[0].lower() != group.lower() and kf_gamedata.export_class(kf, tex + "." + have[low]) == "Texture":
+                moves[low] = group
+        for p, name in (job.get("names") or {}).items():          # renamed ones (shaders and combiners of other characters too)
+            low = made.get(p.lower()) or re.sub(r"^\w+:", "", p).partition(".")[2].lower()
+            if low in have and re.match(r"^[A-Za-z0-9_]+$", name) and have[low].split(".")[-1] != name:
+                names[low] = name
+        moves = {low: (moves.get(low, have[low].rpartition(".")[0]), names.get(low, have[low].split(".")[-1])) for low in {**moves, **names}}
+        drops = {re.sub(r"^\w+:", "", p).partition(".")[2].lower() for p in job.get("drops") or []
+                 if re.sub(r"^\w+:", "", p).lower().startswith(tex.lower() + ".")}
+        drops = {d for d in drops if d in have and d not in moves}
+        goal = {low: ".".join(filter(None, to)) for low, to in moves.items()}
+        for low in names:                                   # names are unique in a pack, whatever the group
+            if any(h.split(".")[-1] == names[low].lower() for h in have if h not in moves and h not in drops):
+                raise RuntimeError("%s is already the name of another texture" % names[low])
+        taken = {v.lower() for v in goal.values()} & (set(have) - set(moves))      # something of that name is in the group already
+        if taken or drops:
+            named = set(k.partition("|")[2] for k in self.pack_usage(job["pack_ukx"])["usage"])
+            full = set()
+            for path in users + list(kf_gamedata.custom_packages(kf).values()):
+                try:
+                    full |= {".".join(p).lower() for p in kf_ukxmesh.import_paths(kf_ukxmesh.package_index(path)[1])}
+                except Exception:  # noqa: BLE001
+                    continue
+            pk = kf_pack.Pkg(utx)
+            for k, e in enumerate(pk.exports, 1):         # and what the package's own shaders hold
+                if pk.class_name(e) not in ("Texture", "Package") and pk.path(k).lower() not in drops:
+                    full |= {(tex + "." + r).lower() for _n, r in kf_pack._refs(pk, e)}
+            for low in sorted(drops | taken):
+                if (tex + "." + low).lower() in full or (low in drops and low.split(".")[-1] in named
+                                                         and sum(h.split(".")[-1] == low.split(".")[-1] for h in have) == 1):
+                    if low in taken:
+                        raise RuntimeError("%s is in that group already and still used. Rename or delete it first." % have[low])
+                    say("  %s stays: it is still used" % have[low])
+                    drops.discard(low)
+                elif low in taken:
+                    drops.add(low)
+        if not moves and not drops:
+            return
+        import kf_guid
+        prints = kf_pack.texture_fingerprints(utx)
+        data = kf_pack.arrange_utx(utx, moves, drops)
+        with open(utx, "wb") as fh:
+            fh.write(kf_guid.with_guid(data, os.urandom(16)))
+        after = kf_pack.texture_fingerprints(utx)
+        for p, (cls, sig) in prints.items():
+            low = p.lower()
+            if cls == "Texture" and low not in drops and after.get(goal.get(low, p)) != (cls, sig):
+                raise RuntimeError("%s did not come through the move unchanged" % p)
+        for low in sorted(drops):
+            say("  %s deleted" % have[low])
+        for low, new in goal.items():
+            say("  %s: now %s%s" % (have[low].split(".")[-1], "in " if low not in names else "", (new.rpartition(".")[0] or tex) if low not in names else new))
+        if moves:
+            for path in users:
+                kf_pack.arrange_imports(path, tex, moves)
+        kf_vfs._mem.clear()
+        kf_compile.clear_memory()
+        self._UTX_MEM.clear()
+        if not moves:
+            return
+        gone = {(tex + "." + low).lower(): tex + "." + new for low, new in goal.items()}
+        rule = re.compile(r"(?<![\w.])(%s)(?!\w|\.\w)" % "|".join(sorted((re.escape(g) for g in gone), key=len, reverse=True)), re.I)
+        self._rewrite_refs([(rule, lambda m: gone[m.group(1).lower()])], say, "the new texture groups", tex)
+        for low, new in gone.items():
+            self._MOVED[(kf_vfs.GAME + low).lower()] = kf_vfs.GAME + new
+        kf_paths.move_sources(gone)
+        kf_paths.move_looks(gone)
+
     def pack_save(self, job):
         """Save / add one character of a character pack (see kf_pack.change_pack)."""
         if not re.match(r"^[A-Za-z][A-Za-z0-9_]*$", job.get("character") or ""):
@@ -1146,6 +1434,23 @@ class Api:
         ref = kf_paths.chosen_sleeves(mesh_ref) if "." in (mesh_ref or "") else None
         return kf_compile.live_ref(cm.KF_DIR, ref) if ref else None
 
+    @staticmethod
+    def _look(mesh_ref, what):
+        """The portrait / sleeves texture this character was last saved with, if it is still there."""
+        ref = kf_paths.look(mesh_ref, what) if "." in (mesh_ref or "") else None
+        return kf_compile.live_ref(cm.KF_DIR, ref) if ref else None
+
+    def _portrait_for(self, mesh_ref, guess):
+        """What a mod is compiled with: the portrait the character was saved with, else what its mod has now, else the one
+        found by its name."""
+        saved = self._look(mesh_ref, "portrait")
+        if saved:
+            return saved
+        key, lewis = kf_paths._sleeve_key(mesh_ref), ((self.default_extras().get("portrait") or {}).get("ref") or "").lower()
+        now = next((c["portrait"] for c in kf_gamedata.list_characters(cm.KF_DIR) if c.get("portrait") and not c.get("unregistered")
+                    and c["portrait"].lower() != lewis and kf_paths._sleeve_key(c["mesh"]) == key), None)
+        return kf_compile.live_ref(cm.KF_DIR, now) or guess
+
     def _sleeves_for(self, mesh_ref, own, compiled=None):
         """What a mod is compiled with: the game's sleeves chosen for it, else what its mod has now, else its own texture,
         else the ones the Model tab shows (without any, the game would give it another character's).
@@ -1157,7 +1462,7 @@ class Api:
             key = kf_paths._sleeve_key(mesh_ref)
             compiled = next((c["sleeves"] for c in kf_gamedata.list_characters(cm.KF_DIR)
                              if c.get("sleeves") and kf_paths._sleeve_key(c["mesh"]) == key), None)
-        return kf_compile.live_ref(cm.KF_DIR, compiled) or own or (self.default_extras().get("sleeves") or {}).get("ref")
+        return kf_compile.live_ref(cm.KF_DIR, compiled) or self._look(mesh_ref, "sleeves") or own or (self.default_extras().get("sleeves") or {}).get("ref")
 
     @staticmethod
     def _no_sleeve_copy(job):
@@ -1173,38 +1478,17 @@ class Api:
         if not custom and not job.get("sleeves_ref"):
             return
         kf_paths.remember_sleeves(mesh_ref, None if custom else job["sleeves_ref"])
-        key, kf = kf_paths._sleeve_key(mesh_ref), cm.KF_DIR
         lewis = ((self.default_extras().get("sleeves") or {}).get("ref") or "").lower()
-        want = self._chosen_sleeves(mesh_ref)
-
-        def outdated(e):
-            if kf_paths._sleeve_key(e.get("mesh") or ".") != key:
-                return False
-            now = e.get("sleeves") or ""
-            if custom:
-                return not now or kf_compile.is_official_sleeves(now)
-            return bool(want) and now.lower() != want.lower() and (bool(now) or want.lower() != lewis)
-        if not any(outdated(c) for c in kf_gamedata.list_characters(kf)):
-            return
-        entries = self._voice_entries()
-        for coll in sorted({i["package"] for e, i in entries if i.get("package") and outdated(e)}):
-            say("=== %s: new sleeves ===" % coll)
-            jobs = self._collection_jobs(coll, [dict(e, sleeves=None) if custom and outdated(e) else e
-                                                for e, i in entries if i.get("package") == coll], None)
-            if isinstance(jobs, dict):
-                raise RuntimeError(jobs["error"])
-            kf_compile.create_collection(kf, coll, jobs, say)
-        for e, i in entries:
-            if i.get("package") or not outdated(e):
-                continue
-            say("=== %s: new sleeves ===" % i["name"])
-            pkg, _, mesh = e["mesh"].partition(".")
-            full = self._mod_job({"name": i["name"], "package": None, "ukx": pkg + ".ukx", "mesh": mesh, "uax": i.get("uax"),
-                                  "voice_group": i.get("voice_group") or None, "female": i.get("female"), "bio": i.get("bio") or ""},
-                                 "" if custom else None)
-            if full.get("error"):
-                raise RuntimeError(full["error"])
-            kf_compile.create_mod(kf, full, say)
+        if custom:
+            pkg, _, mesh = mesh_ref.partition(".")
+            info = self.compile_info({"ukx": pkg + ".ukx", "mesh": mesh.split(".")[-1]})
+            want = None if info.get("error") else self._sleeves_for(mesh_ref, info["sleeves"], "")
+            stale = lambda now: not now or kf_compile.is_official_sleeves(now)
+        else:
+            want = self._chosen_sleeves(mesh_ref)
+            stale = lambda now: now != want.lower() and (bool(now) or want.lower() != lewis)
+        if want:
+            self._retarget(mesh_ref, {"SleeveTexture": (stale, want)}, "new sleeves", say)
 
     _UTX_MEM = {}
 
@@ -1459,6 +1743,7 @@ class Api:
                         self._fix_references(src, s_tex, dst, d_tex, say, character)
                 for ref, official in looks:
                     kf_paths.remember_sleeves(ref, official)
+                    kf_paths.copy_slots("%s.%s" % (src, ref.split(".")[-1]), ref)
                 kf_vfs._mem.clear()
             except cm.Cancelled:
                 kf_pack.restore(saved)
@@ -1539,20 +1824,8 @@ class Api:
                     raise RuntimeError("%s.u names %s but holds models, textures or sounds of its own, so it can't be compiled again"
                                        % (pkg, old_name))
                 texts[pkg] = {f: kf_compile.heal_refs(kf, apply(c)) for f, c in kf_compile.decompile_u(kf, pkg).items()}
-            every = sorted(texts, key=str.lower) + pkgs
-            if every:
-                say("  compiling %s" % ", ".join(every))
-                with kf_compile.scratch_sources(kf, list(texts), say):
-                    for pkg, files in texts.items():
-                        cls_dir = os.path.join(kf, pkg, "Classes")
-                        if os.path.isdir(cls_dir):           # the user's own: saved above, it comes back afterwards
-                            shutil.rmtree(cls_dir)
-                        os.makedirs(cls_dir)
-                        for f, c in files.items():
-                            with open(os.path.join(cls_dir, f), "w", encoding="latin-1", newline="") as fh:
-                                fh.write(c)
-                        say("  %s.u: now names %s" % (pkg, shown))
-                    kf_compile.compile_packages(kf, every, say)      # one run: all of them, or none
+            if texts or pkgs:
+                self._compile_texts(texts, pkgs, "now names %s" % shown, say)
             else:
                 say("  no compiled mod names %s - nothing to compile" % old_name)
             for f in sorted(os.listdir(system), key=str.lower):
@@ -1626,6 +1899,7 @@ class Api:
                 rules = [(re.compile(r"\b(%s|%s)\.%s(?![A-Za-z0-9])" % (a, t, o), re.I), lambda m: "%s.%s" % (m.group(1), new)),
                          (re.compile(r"\b(%s\.%s\.)%s_" % (t, n, o), re.I), lambda m: "%s%s_" % (m.group(1), new))]
                 self._rewrite_refs(rules, say, "%s" % new, old)
+                kf_paths.copy_slots("%s.%s" % (pack, old), "%s.%s" % (pack, new))
                 kf_paths.remember_sleeves("%s.%s" % (pack, new), None if ct.get("sleeves") else ct["sleeves_ref"])
                 kf_vfs._mem.clear()
             except cm.Cancelled:
@@ -1923,7 +2197,13 @@ class Api:
             return g
         label = path.rsplit("|", 1)[-1] if kf_vfs.is_virtual(path) else os.path.basename(path)
         err = kf_gamedata.rig_error(label, [b["name"] for b in g["bones"]])
-        return {"error": err, "no_rig": True} if err else g
+        if err:
+            return {"error": err, "no_rig": True}
+        labels = None
+        if path.lower().startswith(kf_vfs.MESH) and "|" in path:       # a mesh of a .ukx: the slot names its .psk had
+            ukx, mesh = path[len(kf_vfs.MESH):].rsplit("|", 1)
+            labels = kf_paths.slot_names("%s.%s" % (os.path.splitext(os.path.basename(ukx))[0], mesh), len(g["materials"]))
+        return dict(g, labels=labels or g["materials"])
 
     def _load_psk(self, path, fresh=False):
         try:
@@ -1938,9 +2218,9 @@ class Api:
         except Exception as e:  # noqa: BLE001
             return {"error": str(e)}
         pts, wedges, faces = p["points"], p["wedges"], p["faces"]
-        if len(faces) > MAX_TRIANGLES:
-            return {"error": "Too many polygons: %s has %s triangles. Killing Floor characters must stay under %s."
-                    % (os.path.basename(path), format(len(faces), ","), format(MAX_TRIANGLES, ",")), "too_many": True}
+        big = cb.too_big(os.path.basename(path), p)
+        if big:
+            return {"error": big, "too_many": True}
         try:
             bones, raw = kf_anim.psk_skin(path)
         except Exception:  # noqa: BLE001
@@ -2273,6 +2553,8 @@ class Api:
             try:
                 cb.create_character(job, log=say)
                 kf_paths.save_project(dict(kf_paths.load_project(job["name"]) or {}, **job))   # keeps the voice setup
+                if all(x.get("label") for x in job["slots"]):
+                    kf_paths.remember_slots("%s.%s" % (job.get("ukx_pkg") or job["name"] + "_A", job["name"]), [x["label"] for x in job["slots"]])
                 self._sleeves_saved("%s.%s" % (job.get("ukx_pkg") or job["name"] + "_A", job["name"]), job, say)
             except cm.Cancelled:
                 self._ok = False; self._cancelled = True
@@ -2338,7 +2620,7 @@ class Api:
             tex_file, folder = mesh["ukx"], "Animations"
         sk = (skins[0] or "") if skins else ""
         group = sk.split(".")[1] if sk.count(".") >= 2 else None          # this character's group in a shared texture package
-        look = lambda words: (kf_compile.find_texture(kf, tex_file, words, folder, group)
+        look = lambda words: (kf_compile.find_texture(kf, tex_file, words, folder, group, mesh["mesh"])
                               or kf_compile.find_texture(kf, mesh["ukx"], words, "Animations"))
         return {"skins": skins, "tex_file": tex_file, "tex_folder": folder,
                 "portrait": look(["portrait"]), "sleeves": look(["sleeve", "1stp"])}
@@ -2639,7 +2921,7 @@ class Api:
 
     def compile_export_client(self, name, pairs):
         """Client-side export: pairs = [{'upl': vanilla .upl, 'entry': listed mod character}]. Asks where, then writes
-        KF_<name>\\<name>_KFMod there; the game's own .upl files stay as they are."""
+        <name>\\Client Sided there; the game's own .upl files stay as they are."""
         if not re.match(r"^[A-Za-z][A-Za-z0-9_]*$", name or ""):
             return {"error": "The name must be letters, digits and _, starting with a letter."}
         if not pairs or any(not p.get("upl") for p in pairs):
@@ -2655,7 +2937,7 @@ class Api:
         return self._reveal_export(r, lines)
 
     def compile_export_collection_sp(self, name, entries):
-        """Server Perks export of a character collection: KF_<name>\\<name>_KFModSP."""
+        """Server Perks export of a character collection: <name>\\Server Perk."""
         dest = self._ask_export_dir()
         if not dest:
             return {"cancelled": True}
@@ -2669,13 +2951,14 @@ class Api:
     def _reveal_export(self, r, lines):
         try:                                       # show it: Explorer opens the folder
             if os.name == "nt":
-                subprocess.Popen(["explorer", "/select,", os.path.normpath(r["folder"])])
+                # (the quotes go around the path only: Explorer opens Documents when the whole argument is quoted)
+                subprocess.Popen('explorer /select,"%s"' % os.path.normpath(r["folder"]))
         except Exception:  # noqa: BLE001
             pass
         return dict(r, lines=lines)
 
     def compile_folder(self, mode, entry):
-        """Asks where, then writes KF_<Name>\\<Name>_KFMod(SP) there."""
+        """Asks where, then writes <Name>\\Client Sided or <Name>\\Server Perk there."""
         dest = self._ask_export_dir()
         if not dest:
             return {"cancelled": True}
@@ -2684,12 +2967,7 @@ class Api:
             r = kf_compile.make_mod_folder(cm.KF_DIR, mode, entry, dest, lines.append)
         except Exception as e:  # noqa: BLE001
             return {"error": str(e)}
-        try:                                       # show it: Explorer opens KF_<Name> with the new folder selected
-            if os.name == "nt":
-                subprocess.Popen(["explorer", "/select,", os.path.normpath(r["folder"])])
-        except Exception:  # noqa: BLE001
-            pass
-        return dict(r, lines=lines)
+        return self._reveal_export(r, lines)
 
     def compile_sources(self, share):
         """The .uc files of a shared package (<Pkg> and <Pkg>SP) for the Sources viewer."""
@@ -2954,7 +3232,7 @@ class Api:
             return voice
         ref = self._mesh_ref(job)
         return dict(job, mesh_ref=ref, skins=info["skins"], utx=info["tex_file"] if info["tex_folder"] == "Textures" else job["ukx"],
-                    portrait=info["portrait"], sleeves=self._sleeves_for(ref, info["sleeves"], compiled), voice=voice["refs"])
+                    portrait=self._portrait_for(ref, info["portrait"]), sleeves=self._sleeves_for(ref, info["sleeves"], compiled), voice=voice["refs"])
 
     def compile_create(self, job):
         """job: name, ukx, mesh, uax, female, bio, package (optional: the package several characters share).

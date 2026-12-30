@@ -285,6 +285,8 @@ def build(kf, name, members, log, mark, files=None, single=False, collection_cop
             gone = [f for f in x["materials"] if f.split(".")[0] == n["utx"] and f.lower() not in have]
             if gone:
                 raise RuntimeError("%s is missing from %s.utx" % (gone[0], n["utx"]))
+            if m["job"].get("mesh_ref"):
+                kf_paths.copy_slots(m["job"]["mesh_ref"], "%s.%s" % (n["ukx"], real[x["name"].lower()]))
             m["job"].update(ukx=n["ukx"] + ".ukx", utx=n["utx"] + ".utx", mesh=real[x["name"].lower()],
                             mesh_ref="%s.%s" % (n["ukx"], real[x["name"].lower()]))
         log("  wrote Animations\\%s.ukx (%d meshes, %d bytes)" % (n["ukx"], len(meshes), os.path.getsize(ukx)))
