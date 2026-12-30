@@ -111,6 +111,55 @@ def remember_source(ref, path):
         pass
 
 
+def rename_sources(old_pkg, new_pkg):
+    """A texture package got another name: its textures keep the picture files they were made from."""
+    d, old = _load_sources(), old_pkg.lower() + "."
+    new = {(new_pkg.lower() + "." + k[len(old):] if k.startswith(old) else k): v for k, v in d.items()}
+    if new != d:
+        d.clear()
+        d.update(new)
+        try:
+            with open(TEX_SOURCES, "w", encoding="utf-8") as fh:
+                json.dump(d, fh, indent=1)
+        except OSError:
+            pass
+
+
+def _sleeve_key(mesh_ref):
+    parts = mesh_ref.lower().split(".")
+    return parts[0] + "." + parts[-1]
+
+
+def remember_sleeves(mesh_ref, official):
+    """The game's own sleeves chosen for a character ("Pkg.Mesh"); None = it has a texture of its own. Nothing in the
+    character's packages can hold this, only a compiled mod does."""
+    s = load_settings()
+    d, key = s.setdefault("sleeves", {}), _sleeve_key(mesh_ref)
+    if d.get(key) != official:
+        d.pop(key, None) if not official else d.update({key: official})
+        save_settings(s)
+
+
+def chosen_sleeves(mesh_ref):
+    """What remember_sleeves kept - or the last save of a character from before it existed."""
+    key = _sleeve_key(mesh_ref)
+    ref = (load_settings().get("sleeves") or {}).get(key)
+    if ref:
+        return ref
+    pkg, mesh = key.split(".")
+    p = load_project(mesh) or {}
+    return p.get("sleeves_ref") if not p.get("sleeves") and (p.get("ukx_pkg") or mesh + "_A").lower() == pkg else None
+
+
+def rename_sleeves(old_pkg, new_pkg):
+    s, old = load_settings(), old_pkg.lower() + "."
+    d = s.get("sleeves") or {}
+    new = {(new_pkg.lower() + "." + k[len(old):] if k.startswith(old) else k): v for k, v in d.items()}
+    if new != d:
+        s["sleeves"] = new
+        save_settings(s)
+
+
 def source_of(ref):
     """ref: "Pkg.Group.Name" or "Pkg.Name" (a character package has no group) - with or without the kfgame: prefix."""
     d = _load_sources()

@@ -9,6 +9,7 @@ kf_onepack.py - a character collection packed into one model package, one textur
 The members' own packages are only read. Everything is prepared first; the files are put in the game folder at the
 end and taken out again (or put back as they were) when anything fails.
 """
+import hashlib
 import os
 import re
 import shutil
@@ -99,17 +100,40 @@ def left_out(kf, name, meshes):
             if c == "SkeletalMesh" and ("%s.%s" % (pkg, m)).lower() not in keep]
 
 
-def _voice(kf, jobs, name, log):
+def _own_wavs(j, pkg, pre, groups, objects, wavs):
+    """A voice taken out of an author's .u (kf_convert): its sounds are already in memory. pre: the voice group, None for
+    a voicepack of one character."""
+    refs, spare = {}, j.pop("spare", {})
+    for slot, sounds in list(j.pop("wavs").items()) + list(spare.items()):
+        shown = "%s_%s" % (pre, slot) if pre else slot
+        keys = []
+        for name, data in sounds:
+            keys.append("%s|%s" % (hashlib.sha1(data).hexdigest(), name))
+            wavs[keys[-1]] = data
+        groups[shown] = keys
+        if pre:
+            objects[shown] = [shown, pre]
+        if slot not in spare:
+            refs[slot] = "%s.%s" % (pkg, "%s.%s" % (pre, shown) if pre else shown)
+    j["voice"], j["uax"], j["voice_group"] = refs, pkg + ".uax", pre
+
+
+def _voice(kf, jobs, pkg, log, wavs, single=False):
     """(groups, objects) for kf_voice.build_voicepack, and each job's voice refs into the new voicepack."""
-    pkg, groups, objects, prefixes = file_names(name)["uax"], {}, {}, set()
+    groups, objects, prefixes = {}, {}, set()
     for j in jobs:
-        if not j["voice"] or not j.get("uax") or kf_compile.is_official_uax(j["uax"]):
+        if single and not j.get("wavs"):
+            continue                                     # one converted character with a .uax of its own keeps it
+        if not j.get("wavs") and (not j["voice"] or not j.get("uax") or kf_compile.is_official_uax(j["uax"])):
             continue                                     # no voice, or one of the game's own: every player has it
         base = re.sub(r"[^A-Za-z0-9]", "", j["name"]) or "Voice"
         pre, k = base, 2
         while pre.lower() in prefixes:
             pre = "%s%d" % (base, k); k += 1
         prefixes.add(pre.lower())
+        if j.get("wavs"):
+            _own_wavs(j, pkg, None if single else pre, groups, objects, wavs)
+            continue
         path = kf_compile.voice_path(kf, j["uax"])
         u = kf_voice.read_uax(path)
         by_low = {g.lower(): g for g in u["groups"]}
@@ -158,13 +182,14 @@ def _move_slots(kf, name, jobs, log):
             log("  %s: now uses the packed files" % f)
 
 
-def build(kf, name, members, log, mark):
+def build(kf, name, members, log, mark, files=None, single=False, collection_copies=True):
     """members: [{'job': the collection job, 'slots', 'portrait', 'sleeves' (textures to copy or None), 'psk', 'scale',
-    'origin', 'rot'}]. Writes the three packages and compiles the collection; returns their paths."""
+    'origin', 'rot'}]. Writes the three packages and compiles the collection; returns their paths.
+    single: one character of its own (<Name>Mod / <Name>ModSP) instead of a collection."""
     from kf_utx import build_utx
     from kf_ukxmesh import package_index
     from ukx_from_u import convert
-    n = file_names(name)
+    n = files or file_names(name)
     ukx = os.path.join(kf, "Animations", n["ukx"] + ".ukx")
     utx = os.path.join(kf, "Textures", n["utx"] + ".utx")
     uax = os.path.join(kf, "Sounds", n["uax"] + ".uax")
@@ -177,6 +202,7 @@ def build(kf, name, members, log, mark):
         meshes, t_utx = [], os.path.join(tmp, n["utx"] + ".utx")
         with open(t_utx, "wb") as fh:
             fh.write(build_utx([], []))
+        mats, clean = set(), lambda v: re.sub(r"[^A-Za-z0-9_]", "_", v).lower()
         for i, m in enumerate(members):
             cm.check_cancel()
             j = m["job"]
@@ -184,10 +210,13 @@ def build(kf, name, members, log, mark):
             psk = os.path.join(tmp, "m%03d.psk" % i)
             with open(psk, "wb") as fh:
                 fh.write(kf_vfs.read_bytes(m["psk"]) if kf_vfs.is_virtual(m["psk"]) else open(m["psk"], "rb").read())
+            # a mesh names its materials without their group: two characters with one mesh need different names
+            m["slots"] = [dict(s, material="%s_%s" % (j["name"], s["material"])) if clean(s["material"]) in mats else s for s in m["slots"]]
             data, finals = kf_pack._pack_character_objects(
                 {"mode": "add", "keep_names": True, "character": j["name"], "tex_pkg": n["utx"], "slots": m["slots"],
-                 "portrait": m["portrait"], "sleeves": m["sleeves"]}, log)
+                 "portrait": m["portrait"], "sleeves": m["sleeves"], "extras": m.get("extras")}, log)
             m["textures"] = data
+            mats |= {f.split(".")[-1].lower() for f in finals}
             meshes.append({"name": j["name"], "psk": psk, "scale": m["scale"], "origin": m["origin"], "rot": m["rot"],
                            "materials": finals})
             j["skins"] = [finals[0], finals[1] if len(finals) > 1 else finals[0]]
@@ -208,9 +237,10 @@ def build(kf, name, members, log, mark):
                         log("  ! %s: its %s is also one of its model textures and was left out" % (j["name"], key))
                     j[key] = own[0] if own else None
         mark(48, n["uax"] + ".uax")
-        groups, objects = _voice(kf, [m["job"] for m in members], name, log)
-        by_file, sounds = {}, {}
-        for p in {p for a in groups.values() for p in a}:
+        sounds = {}
+        groups, objects = _voice(kf, [m["job"] for m in members], n["uax"], log, sounds, single)
+        by_file = {}
+        for p in {p for a in groups.values() for p in a} - set(sounds):
             path, _, snd = p[len(kf_voice.SND):].rpartition("|")
             by_file.setdefault(path, []).append(snd)
         for path, wanted in by_file.items():
@@ -265,7 +295,10 @@ def build(kf, name, members, log, mark):
         def scaled(line):                                # the compile's own 0..100 goes into the last part of the bar
             p = re.match(r"@@(\d+)\|(.*)$", line)
             mark(75 + int(p.group(1)) * 24 // 100, p.group(2)) if p else log(line)
-        kf_compile.create_collection(kf, name, [m["job"] for m in members], scaled)
+        if single:
+            kf_compile.create_mod(kf, members[0]["job"], kf_compile.progress_log(scaled, 2, name + "Mod")[1])
+        else:
+            kf_compile.create_collection(kf, name, [m["job"] for m in members], scaled)
         done = True
     finally:
         if note:
@@ -282,6 +315,9 @@ def build(kf, name, members, log, mark):
             os.rmdir(os.path.dirname(tmp))
         except OSError:
             pass
+    if not collection_copies:                            # converted from a .u: they are the characters, not copies of listed ones
+        mark(100, "Done")
+        return [p for p in (ukx, utx, uax) if os.path.isfile(p)]
     _move_slots(kf, name, [m["job"] for m in members], log)
     s = kf_paths.load_settings()                         # its characters are copies: the list shows each one once
     s["packed"] = sorted(set(s.get("packed", [])) | {os.path.splitext(os.path.basename(ukx))[0]}, key=str.lower)

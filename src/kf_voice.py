@@ -359,8 +359,110 @@ def slot_map(kf_dir, uax_name):
         return found
     for path in kf_gamedata.custom_packages(kf_dir).values():
         for obj, slot in _slots_in(path).get(pkg, {}).items():
-            found.setdefault(obj, slot)
+            # mods can disagree (one was compiled with a mix-up): the slot the group is named after wins
+            if obj not in found or found[obj] != slot and obj.lower().endswith(slot.lower()) and not obj.lower().endswith(found[obj].lower()):
+                found[obj] = slot
     return found
+
+
+def _tag_run(b, p, names, none):
+    """Tags from p up to 'None': [(name, array index, value object ref)], or None if not a real tag run."""
+    out, r = [], _Reader(b, p)
+    for _ in range(400):
+        n = r.ci()
+        if n == none:
+            return out
+        if not 0 <= n < len(names):
+            return None
+        info = r.u8(); t = info & 0xF; si = (info >> 4) & 7
+        if t == 0:
+            return None
+        if t == 10:
+            r.ci()
+        size = {0: 1, 1: 2, 2: 4, 3: 12, 4: 16}.get(si)
+        if si == 5: size = r.u8()
+        elif si == 6: size = struct.unpack_from("<H", b, r.p)[0]; r.p += 2
+        elif si == 7: size = r.i32()
+        if t == 3:
+            size = 0
+        if size is None or size > 4096:
+            return None
+        idx = 0
+        if info & 0x80 and t != 3:
+            idx = r.u8()
+        start = r.p
+        vals = []
+        if t == 5:
+            vals = [_Reader(b, start).ci()]
+        elif t == 9:                                     # dynamic array (DeathSounds, PainSounds)
+            rr = _Reader(b, start)
+            cnt = rr.ci()
+            if 0 <= cnt <= 64:
+                vals = [rr.ci() for _ in range(cnt)]
+        out.append((names[n], idx, vals))
+        r.p = start + size
+        if r.p > len(b):
+            return None
+    return None
+
+
+def _slot_tags(d, names, imps, exps):
+    """[(voice slot, object ref)] from the bytes of one class: its default values are one unbroken run of tags. A run can
+    also seem to start in the middle of other data and misread what follows, so the one with the most real slots is it."""
+    if "None" not in names:
+        return []
+    none, best, at = names.index("None"), [], -9
+    firsts = {_ci(names.index(p))[0] for p in SLOTS if p in names}
+
+    def sound(ref):
+        row = exps[ref - 1] if 0 < ref <= len(exps) else imps[-ref - 1] if 0 < -ref <= len(imps) else None
+        return ref == 0 or bool(row) and row[0] in ("SoundGroup", "Sound")
+    for p in range(len(d)):
+        if d[p] not in firsts:
+            continue
+        try:
+            tags = _tag_run(d, p, names, none)
+        except (IndexError, struct.error):
+            continue
+        if not tags or tags[0][0] not in SLOTS:
+            continue
+        got = []
+        for name, idx, vals in tags:
+            slots = SLOTS.get(name)
+            slot = slots if isinstance(slots, str) else slots[idx] if slots and idx < len(slots) else None
+            if slot and vals and all(sound(v) for v in vals) and (len(vals) == 1 or isinstance(slots, str)):      # only Death / Pain are lists
+                got += [(slot, v) for v in vals]
+        # (the second byte of a two-byte name number reads as another name with the same values: that is not a new start)
+        if len(got) > len(best) or len(got) == len(best) and not (p == at + 1 and d[at] & 0x40):
+            best, at = got, p
+    return best
+
+
+def class_slots(b, names, imps, exps, cls):
+    """{voice slot: export number (0 = set to None, negative = in another package)} from one class of a parsed package."""
+    row = next((e for e in exps if e[0] == "Class" and e[1].lower() == cls.lower()), None)
+    out = {}
+    for slot, ref in _slot_tags(b[row[3]:row[3] + row[2]], names, imps, exps) if row else ():
+        if not out.get(slot):
+            out[slot] = ref
+    return out
+
+
+def group_members(b, names, exps, ref):
+    """Export numbers of the sounds in a SoundGroup (or the Sound itself)."""
+    if ref <= 0:
+        return []
+    row = exps[ref - 1]
+    if row[0] == "Sound":
+        return [ref]
+    d = b[row[3]:row[3] + row[2]]
+    r = _Reader(d, _skip_props(d, 0, names))
+    refs = [r.ci() for _ in range(r.ci())]
+    return [x for x in refs if x > 0 and exps[x - 1][0] == "Sound"]
+
+
+def wav_at(b, names, row):
+    return _wav_of(b[row[3]:row[3] + row[2]], names)
 
 
 def _slots_in(path):
@@ -375,80 +477,19 @@ def _slots_in(path):
     except Exception:  # noqa: BLE001
         names = []                                       # a package that can't be read says nothing
     if any(p in names for p in SLOTS):
-        b = open(path, "rb").read()
+        with open(path, "rb") as fh:
+            whole = fh.read()
+        # only the classes: their default values name the sounds, and a .u with its own mesh and textures is megabytes of other data
+        parts = [whole[e[3]:e[3] + e[2]] for e in exps if e[0] == "Class" and e[2] > 0]
 
         def top(i):
             while imps[i][1] < 0:
                 i = -imps[i][1] - 1
             return imps[i][2]
 
-        none = names.index("None") if "None" in names else -1
-
-        def chain(p):
-            """Tags from p up to 'None': [(name, array index, value object ref)], or None if not a real tag run."""
-            out, r = [], _Reader(b, p)
-            for _ in range(400):
-                n = r.ci()
-                if n == none:
-                    return out
-                if not 0 <= n < len(names):
-                    return None
-                info = r.u8(); t = info & 0xF; si = (info >> 4) & 7
-                if t == 0:
-                    return None
-                if t == 10:
-                    r.ci()
-                size = {0: 1, 1: 2, 2: 4, 3: 12, 4: 16}.get(si)
-                if si == 5: size = r.u8()
-                elif si == 6: size = struct.unpack_from("<H", b, r.p)[0]; r.p += 2
-                elif si == 7: size = r.i32()
-                if t == 3:
-                    size = 0
-                if size is None or size > 4096:
-                    return None
-                idx = 0
-                if info & 0x80 and t != 3:
-                    idx = r.u8()
-                start = r.p
-                vals = []
-                if t == 5:
-                    vals = [_Reader(b, start).ci()]
-                elif t == 9:                                     # dynamic array (DeathSounds, PainSounds)
-                    rr = _Reader(b, start)
-                    cnt = rr.ci()
-                    if 0 <= cnt <= 64:
-                        vals = [rr.ci() for _ in range(cnt)]
-                out.append((names[n], idx, vals))
-                r.p = start + size
-                if r.p > len(b):
-                    return None
-            return None
-
-        seen = set()
-        for prop in SLOTS:
-            if prop not in names:
-                continue
-            pat = _ci(names.index(prop))
-            k = b.find(pat)
-            while k >= 0:
-                tags = None
-                try:
-                    tags = chain(k) if k not in seen else None
-                except (IndexError, struct.error):
-                    tags = None
-                if tags and len(tags) >= 2:
-                    seen.add(k)
-                    for name, idx, vals in tags:
-                        slots = SLOTS.get(name)
-                        if slots is None:
-                            continue
-                        for v in vals:
-                            if v >= 0 or -v - 1 >= len(imps):
-                                continue
-                            if imps[-v - 1][0] in ("SoundGroup", "Sound"):
-                                slot = slots if isinstance(slots, str) else (slots[idx] if idx < len(slots) else None)
-                                if slot:
-                                    found.setdefault(top(-v - 1).lower(), {}).setdefault(imps[-v - 1][2], slot)
-                k = b.find(pat, k + 1)
+        for b in parts:
+            for slot, ref in _slot_tags(b, names, imps, exps):
+                if ref < 0:
+                    found.setdefault(top(-ref - 1).lower(), {}).setdefault(imps[-ref - 1][2], slot)
     _SLOTS_IN[path] = (stamp, found)
     return found

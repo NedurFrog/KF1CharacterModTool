@@ -74,12 +74,23 @@ def _ref(text, pattern, flags=0):
     return m.group(1) if m else None
 
 
+def _loaded_packages(src, ext):
+    """Packages a class #exec-loads. With PACKAGE=X the file's contents were built into X (usually the .u itself)."""
+    out = []
+    for m in re.finditer(r'#exec\s+obj\s+load\s+file\s*=\s*"?([\w.]+?)\.%s\b([^\r\n]*)' % ext, src, re.I):
+        into = re.search(r'\bpackage\s*=\s*"?(\w+)', m.group(2), re.I)
+        out.append(into.group(1) if into else m.group(1))
+    return out
+
+
 def _parse_record(src, own_pkg):
     """Fields of a PlayerRecordClass FillPlayerRecord() source block.
     Unqualified names are resolved the way UCC does: against the packages the class
     #exec-loads (.ukx for the mesh, .utx for textures) or its own package (species)."""
-    ukx = re.findall(r'#exec\s+obj\s+load\s+file\s*=\s*"?([\w.]+?)\.ukx', src, re.I)
-    utx = re.findall(r'#exec\s+obj\s+load\s+file\s*=\s*"?([\w.]+?)\.utx', src, re.I)
+    ukx = _loaded_packages(src, "ukx")
+    utx = _loaded_packages(src, "utx")
+    if not utx and own_pkg.lower() in (p.lower() for p in ukx):      # mesh and textures are inside the .u itself
+        utx = [own_pkg]
 
     def q(ref, pkgs):
         if not ref:

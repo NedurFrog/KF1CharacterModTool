@@ -609,6 +609,8 @@ def _pack_character_objects(job, log):
                 textures.append((nm, kf_vfs.read_bytes(p), {}))
                 by_key[p.lower()] = nm
                 kf_paths.remember_source("%s.%s.%s" % (tex_pkg, char, nm), p)
+    for p in job.get("extras") or []:                    # textures nothing uses, kept for the author
+        tex(p, p.split(".")[-1])
     data = build_utx(textures, materials)
     log("  %s: %d textures, %d materials" % (char, len(textures), len(materials)))
     return data, ["%s.%s.%s" % (tex_pkg, char, f) for f in finals]
@@ -802,6 +804,35 @@ def _write_appended(pkg, path):
     if struct.unpack_from("<i", out, 52)[0] >= 1:
         struct.pack_into("<ii", out, 56 + 8 * (struct.unpack_from("<i", out, 52)[0] - 1), len(pkg.exports), len(pkg.names))
     open(path, "wb").write(out)
+
+
+def imports_package(path, name):
+    """Does this package take anything out of the package <name>?"""
+    from kf_ukxmesh import package_index
+    return any(c == "Package" and outer == 0 and n.lower() == name.lower() for c, outer, n in package_index(path)[1])
+
+
+def rename_import(path, old, new):
+    """The package now looks for <new> where it looked for <old>. New content, so a new GUID: a client that downloaded the
+    old one must not keep using it."""
+    pkg = Pkg(path)
+    ni = pkg.name_index(new)
+    for im in pkg.imports:
+        if im["outer"] == 0 and pkg.name(im["cls"]) == "Package" and pkg.name(im["name"]).lower() == old.lower():
+            im["name"] = ni
+    tmp = path + ".tmp"
+    try:
+        _write_appended(pkg, tmp)
+        with open(tmp, "rb") as fh:
+            data = kf_guid.with_guid(fh.read(), os.urandom(16))
+        with open(tmp, "wb") as fh:
+            fh.write(data)
+        if imports_package(tmp, old) or not imports_package(tmp, new):
+            raise PackError("%s could not be pointed at %s" % (os.path.basename(path), new))
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
 
 
 def save_internal(job, log=print):
@@ -1213,7 +1244,7 @@ def change_pack(job, log=print):
             finally:
                 if os.path.exists(built):
                     os.remove(built)
-            if sorted(n.lower() for n in got) != [n.lower() for n in want]:      # UCC may re-case a name the engine already knows (KrisS -> KRISS)
+            if sorted(n.lower() for n in got) != sorted(n.lower() for n in want):      # UCC may re-case a name the engine already knows (KrisS -> KRISS)
                 if os.path.exists(tmp):
                     os.remove(tmp)
                 raise PackError("UCC built %s instead of %s" % (", ".join(got), ", ".join(want)))

@@ -52,6 +52,12 @@ def is_official_utx(stem):
     return bool(OFFICIAL_UTX.match(stem.lower()))
 
 
+def is_official_sleeves(ref):
+    """The game's own sleeves; some sit in a DLC's package that is_official_utx does not know."""
+    from kf_sleeves import OFFICIAL_SLEEVES
+    return is_official_utx((ref or "").split(".")[0]) or (ref or "").lower() in {s["ref"].lower() for s in OFFICIAL_SLEEVES}
+
+
 def is_official_uax(fname):
     """One of Killing Floor's own sound packages (its character voicepacks included)."""
     import kf_character_tool
@@ -673,10 +679,25 @@ def _soundgroup_uc(cls, refs):
     return "\r\n".join(out) + "\r\n}\r\n"
 
 
+def material_literal(kf_dir, ref):
+    """Texture'Pkg.Group.Name' - or Shader'...' (Mr Magma's and Voltage's sleeves are shaders)."""
+    import kf_gamedata
+    try:
+        cls = kf_gamedata.texture_status(kf_dir, ref).get("cls")
+    except Exception:  # noqa: BLE001
+        cls = None
+    return "%s'%s'" % (cls if cls in ("Shader", "Combiner") else "Texture", ref)
+
+
 def _species_uc(cls, pkg, parent, sleeves, female=False, own_voice=True):
-    out = ["class %s extends %s;" % (cls, parent), "", "defaultproperties", "{"]
+    """sleeves: a material literal (material_literal) or None."""
+    out = ["class %s extends %s;" % (cls, parent), ""]
+    ref = sleeves.split("'")[1] if sleeves else ""
+    if is_official_sleeves(ref):
+        out += ['#exec obj load file="%s.utx"' % ref.split(".")[0], ""]
+    out += ["defaultproperties", "{"]
     if sleeves:
-        out.append("    SleeveTexture=Texture'%s'" % sleeves)
+        out.append("    SleeveTexture=%s" % sleeves)
     if not own_voice:                        # no voicepack chosen: KF's stock voice
         v, g = ("KFMod.KFVoicePackFemale", "KFMod.KFFemaleSoundGroup") if female else ("KFMod.KFVoicePack", "KFMod.KFMaleSoundGroup")
         out += ['    MaleVoice="%s"' % v, '    FemaleVoice="%s"' % v, '    MaleSoundGroup="%s"' % g, '    FemaleSoundGroup="%s"' % g]
@@ -1056,7 +1077,8 @@ def write_sources(kf_dir, job, log):
             pass
     files = {
         name + "Species.uc": _species_uc(name + "Species", pkg, job.get("species_parent") or "CivilianSpecies",
-                                         job.get("sleeves"), job.get("female"), bool(job["voice"])),
+                                         material_literal(kf_dir, job["sleeves"]) if job.get("sleeves") else None,
+                                         job.get("female"), bool(job["voice"])),
     }
     if job["voice"]:
         files[name + "VoicePack.uc"] = _voicepack_uc(name + "VoicePack", job["voice"])
@@ -1230,6 +1252,12 @@ def mod_info(kf_dir, entry):
     have |= {f.lower() for f in os.listdir(anims) if f.lower().endswith(".ukx")} if os.path.isdir(anims) else set()
     # its own voicepack can't be found: the class or the .uax it names is gone (or renamed)
     voice_missing = bool(voice_cls) and not stock and (not uax or any(u.lower() not in have for u in uax))
+    if voice_missing:
+        import kf_convert
+        try:
+            voice_missing = not kf_convert.voice(kf_dir, entry, female)      # the sounds sit inside the author's own .u
+        except Exception:  # noqa: BLE001
+            pass
     try:
         vgroup = voice_group(kf_dir, voice_cls) if voice_cls and not stock else ""
     except Exception:  # noqa: BLE001
@@ -1590,6 +1618,127 @@ def delete_mod(kf_dir, entry, with_assets, log):
     _recycle(files)
     for f in files:
         log("  removed %s" % os.path.relpath(f, kf_dir))
+    return plan
+
+
+# ----------------------------------------------------------------------------
+# another name for a mod character
+# ----------------------------------------------------------------------------
+_PARTS = ("Species", "VoicePack", "SoundGroup")
+
+
+def rename_plan(kf_dir, entry, new):
+    """{script package: its new name} that hold the character: <Old>Mod / <Old>ModSP get the new name, a collection keeps
+    its own. Raises RuntimeError with the reason when it can't be renamed."""
+    import kf_gamedata
+    old, low = base_name(entry), lambda v: (v or "").lower()
+    if not re.match(r"^[A-Za-z][A-Za-z0-9_]*$", new or ""):
+        raise RuntimeError("Use letters, digits and _ only, starting with a letter.")
+    if new == old:
+        raise RuntimeError("That is already its name.")
+    same = lambda c: low(c.get("mesh")) == low(entry.get("mesh")) and low(c.get("body")) == low(entry.get("body"))
+    if any(low(new) in (low(c["label"]), low(base_name(c))) and not same(c) for c in kf_gamedata.list_characters(kf_dir)):
+        raise RuntimeError("%s already exists." % new)
+    own = {low(old) + "mod", low(old) + "modsp"}
+    near = own | {low((entry.get("species") or "").split(".")[0])} | {low(c) + s for c in entry.get("colls") or [] for s in ("", "sp")}
+    names = {low(old)} | {low(old + p) for p in _PARTS}
+    out = {}
+    for stem, path in kf_gamedata.custom_packages(kf_dir).items():
+        if stem not in near:
+            continue
+        try:
+            exps = package_index(path)[2]
+        except Exception as e:  # noqa: BLE001
+            raise RuntimeError("%s can't be read (%s)" % (os.path.basename(path), e))
+        classes = {low(e[1]) for e in exps if e[0] == "Class"}
+        if not classes & names:
+            continue
+        pkg = os.path.splitext(os.path.basename(path))[0]
+        # a collection can hold another character of the same name: its record tells which mesh it shows
+        rec = next((r for r in kf_gamedata.package_records(path) if low(r["record"]) == low(old)), None)
+        if rec and low(rec.get("mesh")) != low(entry.get("mesh")):
+            if stem in own:
+                raise RuntimeError("%s.u belongs to another character called %s." % (pkg, old))
+            continue
+        if any(e[0] in ("SkeletalMesh", "Texture", "Sound", "SoundGroup") for e in exps):
+            raise RuntimeError("Its files are inside %s.u. Open it in the Model tab and convert it first." % pkg)
+        if low(new) != low(old) and classes & ({low(new)} | {low(new + p) for p in _PARTS}):
+            raise RuntimeError("%s already has a character called %s." % (pkg, new))
+        out[pkg] = new + pkg[len(old):] if stem in own else pkg
+    if not out:
+        raise RuntimeError("No script package of %s was found." % old)
+    for pkg, to in out.items():
+        if low(to) != low(pkg) and (name_taken(kf_dir, to) or os.path.isdir(os.path.join(kf_dir, to))):
+            raise RuntimeError("%s already exists." % new)
+    return out
+
+
+def rename_mod(kf_dir, entry, new, log):
+    """The character's classes and its own packages get the new name, in its collections too, and the vanilla slots follow.
+    The model, texture and voice files keep theirs. All or nothing."""
+    old, plan = base_name(entry), rename_plan(kf_dir, entry, new)
+    system = os.path.join(kf_dir, "System")
+    pkgs = "|".join(re.escape(p) for p in plan)
+    to_of = {p.lower(): t for p, t in plan.items()}
+    name, part = re.escape(old), "|".join(_PARTS)
+    rules = [
+        (re.compile(r"\b(%s)\.%s(%s)?(?!\w)" % (pkgs, name, part), re.I), lambda m: "%s.%s%s" % (to_of[m.group(1).lower()], new, m.group(2) or "")),
+        (re.compile(r"(\bclass\s+)%s(%s)?(?=\s+(?:extends|expands)\b)" % (name, part), re.I), lambda m: m.group(1) + new + (m.group(2) or "")),
+        (re.compile(r"((?:\bClass'|=\s*\"))%s(%s)(?=['\"])" % (name, part), re.I), lambda m: m.group(1) + new + m.group(2)),
+    ]
+
+    def apply(text):
+        for pat, rep in rules:
+            text = pat.sub(rep, text)
+        return text
+    texts = {}
+    for pkg, to in plan.items():
+        src = decompile_u(kf_dir, pkg)
+        if not src:
+            raise RuntimeError("%s.u can't be read" % pkg)
+        texts[to] = {re.sub(r"^%s(?=(?:%s)?\.uc$)" % (name, part), lambda m: new, f, flags=re.I): heal_refs(kf_dir, apply(t)) for f, t in src.items()}
+    upls = {}
+    for f in sorted(os.listdir(system), key=str.lower):
+        if f.lower().endswith(".upl"):
+            with open(os.path.join(system, f), "rb") as fh:
+                raw = fh.read()
+            text = rules[0][0].sub(rules[0][1], raw.decode("latin-1")).encode("latin-1")
+            if text != raw:
+                upls[f] = text
+    gone = [os.path.join(system, p + ".u") for p, t in plan.items() if p.lower() != t.lower()]
+    fresh = [os.path.join(system, t + ".u") for p, t in plan.items() if p.lower() != t.lower()]
+    stay = [os.path.join(system, p + ".u") for p, t in plan.items() if p.lower() == t.lower()]
+    with kf_journal.note(kf_dir, remove=fresh, copy=stay + [os.path.join(system, f) for f in upls]) as note:
+        try:
+            with scratch_sources(kf_dir, list(texts), log):
+                for to, files in texts.items():
+                    cls_dir = os.path.join(kf_dir, to, "Classes")
+                    if os.path.isdir(cls_dir):               # the user's own: saved, it comes back afterwards
+                        shutil.rmtree(cls_dir)
+                    os.makedirs(cls_dir)
+                    for f, t in files.items():
+                        with open(os.path.join(cls_dir, f), "w", encoding="latin-1", newline="") as fh:
+                            fh.write(t)
+                    log("  %s\\Classes: %s" % (to, ", ".join(sorted(files))))
+                bad = check_sound_refs(kf_dir, list(texts))
+                if bad:
+                    raise _sound_refs_error(bad)
+                compile_packages(kf_dir, list(texts), log)
+            for f, raw in upls.items():
+                with open(os.path.join(system, f), "wb") as fh:
+                    fh.write(raw)
+                log("  %s: now names %s" % (f, new))
+        except BaseException:
+            note.restore()
+            for p in fresh:
+                if os.path.isfile(p):
+                    os.remove(p)
+            clear_memory()
+            raise
+    clear_memory()
+    _recycle(gone)
+    for p in gone:
+        log("  removed %s" % os.path.relpath(p, kf_dir))
     return plan
 
 

@@ -1,5 +1,38 @@
 # Changelog
 
+## KF1CMT 0.4
+
+**New**
+
+*Model*
+- Characters inside a `.u` can be converted into normal `.ukx`, `.utx` and `.uax` files, so you can edit them. Several characters in one `.u` become a collection.
+- Right-click a character pack and choose Rename. The `.ukx` and `.utx` are renamed when you save.
+- First Person Sleeves: right-click the Texture menu, or a name in it, to export that texture.
+
+*Voice*
+- Opening a voicepack shows its loading percentage.
+
+*Character*
+- Right-click a mod and choose Rename. Update your server settings afterwards if they use the old name.
+
+**Changed**
+- Official first person sleeves are never copied into a character's `.utx`. The mod uses the game's own texture.
+- Changing a character's sleeves and saving also updates its mod and the collections it is in.
+- Large voicepacks open faster.
+
+**Fixed**
+
+*Model*
+- Official first person sleeves chosen for a character didn't show in game. For existing characters, open them, check the sleeves and save again.
+- Portraits and sleeves of some characters inside a `.u` didn't show.
+- After the first save of a new character, its textures stayed yellow.
+- Typing a biography could show the unsaved changes warning on quit.
+- Reimporting a mesh could lose its materials when their names started with the character's name.
+- Renaming or adding a character in a pack could fail with "UCC built ... instead of ...".
+
+*Voice*
+- Some sound groups of other authors' voicepacks were put in the wrong voice slot.
+
 ## KF1CMT 0.3.1
 
 **Fixed**

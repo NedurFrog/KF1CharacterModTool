@@ -205,6 +205,12 @@ def _alpha_warning(path, what):
     return None
 
 
+def tex_of(job):
+    """The character's texture package: <Name>_T, or the name its pack was given since."""
+    pkg = job.get("utx_pkg") or ""
+    return pkg if re.match(r"^[A-Za-z0-9_]+$", pkg) and os.path.isfile(os.path.join(cm.KF_DIR, "Textures", pkg + ".utx")) else job["name"] + "_T"
+
+
 def build_textures(job, log, write=True):
     name = job["name"]
     textures, materials, refs = [], [], []
@@ -239,7 +245,7 @@ def build_textures(job, log, write=True):
             by_path[key] = obj
             by_hash[h] = obj
             textures.append((obj, data, flags or {}))
-            kf_paths.remember_source("%s_T.%s" % (name, obj), path)
+            kf_paths.remember_source("%s.%s" % (tex_of(job), obj), path)
         return by_path[key]
 
     for s in job["slots"]:
@@ -274,14 +280,14 @@ def build_textures(job, log, write=True):
     for key, suffix in (("portrait", "_Portrait"), ("sleeves", "_FirstPersonSleeves_D")):
         if job.get(key):
             textures.append((name + suffix, kf_vfs.read_bytes(job[key])))
-            kf_paths.remember_source("%s_T.%s" % (name, name + suffix), job[key])
+            kf_paths.remember_source("%s.%s" % (tex_of(job), name + suffix), job[key])
         elif not job.get(key + "_ref"):                 # no KF default known: bundled placeholder
             textures.append((name + suffix, open(PLACEHOLDER[key], "rb").read()))
     if not write:                                  # nothing in the textures changed: keep the file, only the names are needed
-        log("  textures unchanged - %s_T.utx kept as it is" % name)
+        log("  textures unchanged - %s.utx kept as it is" % tex_of(job))
         return refs
     data = build_utx(textures, materials)
-    out = os.path.join(cm.KF_DIR, "Textures", name + "_T.utx")
+    out = os.path.join(cm.KF_DIR, "Textures", tex_of(job) + ".utx")
     import kf_pack
     old_guid = kf_pack.choose_guid(out, data, log)   # overwriting a package: an update keeps its GUID, additions / renames get a new one
     data = kf_guid.with_guid(data, old_guid)
@@ -393,7 +399,7 @@ def build_mesh(job, refs, log):
 
     lines = ["class %s extends Object;" % BUILD_PKG, "",
              r"#exec OBJ LOAD FILE=..\Animations\%s.ukx" % DEFAULT_ANIM_PKG,
-             r"#exec OBJ LOAD FILE=..\Textures\%s_T.utx" % name,
+             r"#exec OBJ LOAD FILE=..\Textures\%s.utx" % tex_of(job),
              '#exec MESH MODELIMPORT MESH=%s MODELFILE="%s" LODSTYLE=%d' % (name, os.path.abspath(job["psk"]), LODSTYLE),
              "#exec MESH ORIGIN MESH=%s X=0 Y=0 Z=%.4f YAW=%d PITCH=0 ROLL=0" % (name, -tz, ROT_YAW_BYTES),
              "#exec MESHMAP SCALE MESHMAP=%s X=%.4f Y=%.4f Z=%.4f" % (name, scale, scale, scale),
@@ -418,6 +424,7 @@ def build_mesh(job, refs, log):
 
 
 def update_uc(job, refs, log):
+    import kf_compile
     name = job["name"]
     for pkg in (name + "Mod", name + "ModSP"):
         cls_dir = os.path.join(cm.KF_DIR, pkg, "Classes")
@@ -434,18 +441,18 @@ def update_uc(job, refs, log):
                 if i < len(refs):
                     kind, obj = refs[i]
                     new = re.sub(r"(PRE\.%s\s*=\s*string\()\w+'[\w.]+'(\))" % key,
-                                 lambda m: "%s%s'%s_T.%s'%s" % (m.group(1), kind, name, obj, m.group(2)), new)
+                                 lambda m: "%s%s'%s.%s'%s" % (m.group(1), kind, tex_of(job), obj, m.group(2)), new)
             refs_used = []
 
             def tex_ref(key, suffix):
                 if job.get(key) or not job.get(key + "_ref"):
-                    return "%s_T.%s%s" % (name, name, suffix)
+                    return "%s.%s%s" % (tex_of(job), name, suffix)
                 refs_used.append(job[key + "_ref"].split(".")[0])
                 return job[key + "_ref"]
             sleeve = tex_ref("sleeves", "_FirstPersonSleeves_D")
             portrait = tex_ref("portrait", "_Portrait")
             new = re.sub(r"(SleeveTexture\s*=\s*)\w+'[\w.]+'",
-                         lambda m: "%sTexture'%s'" % (m.group(1), sleeve), new) if "SleeveTexture" in new else new
+                         lambda m: m.group(1) + kf_compile.material_literal(cm.KF_DIR, sleeve), new) if "SleeveTexture" in new else new
             new = re.sub(r"(PRE\.Portrait\s*=\s*)\w+'[\w.]+'",
                          lambda m: "%sTexture'%s'" % (m.group(1), portrait), new)
             # packages of Lewis's textures must be loaded for UCC to find them
@@ -510,7 +517,7 @@ def create_character(job, log=print):
     for w in warnings:
         log("  ! " + w)
     name = job["name"]
-    targets = [os.path.join(cm.KF_DIR, "Textures", name + "_T.utx"), os.path.join(cm.KF_DIR, "Animations", ukx_of(job) + ".ukx")]
+    targets = [os.path.join(cm.KF_DIR, "Textures", tex_of(job) + ".utx"), os.path.join(cm.KF_DIR, "Animations", ukx_of(job) + ".ukx")]
     before = {p: (open(p, "rb").read() if os.path.isfile(p) else None) for p in targets}
     times = {p: os.path.getmtime(p) for p in targets if os.path.isfile(p)}
     try:
