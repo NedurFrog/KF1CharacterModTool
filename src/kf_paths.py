@@ -139,6 +139,39 @@ def move_sources(moved):
             pass
 
 
+VOICE_SOURCES = os.path.join(os.path.dirname(SETTINGS), "voice_sources.json")
+
+
+def voice_sources(uax):
+    """{sound name (lower case): the .wav it was imported from} of a voicepack. Kept only on this computer, for Reimport."""
+    try:
+        with open(VOICE_SOURCES, encoding="utf-8") as fh:
+            return json.load(fh).get(os.path.basename(uax).lower()) or {}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def remember_voice_sources(uax, found):
+    """A voicepack was saved: `found` takes the place of what was known about it."""
+    try:
+        with open(VOICE_SOURCES, encoding="utf-8") as fh:
+            d = json.load(fh)
+    except (OSError, ValueError):
+        d = {}
+    key, was = os.path.basename(uax).lower(), json.dumps(d, sort_keys=True)
+    d.pop(key, None)
+    if found:
+        d[key] = found
+    if json.dumps(d, sort_keys=True) == was:
+        return
+    try:
+        os.makedirs(os.path.dirname(VOICE_SOURCES), exist_ok=True)
+        with open(VOICE_SOURCES, "w", encoding="utf-8") as fh:
+            json.dump(d, fh, indent=1)
+    except OSError:
+        pass
+
+
 def _sleeve_key(mesh_ref):
     parts = mesh_ref.lower().split(".")
     return parts[0] + "." + parts[-1]

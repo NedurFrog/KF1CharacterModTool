@@ -250,6 +250,8 @@ def build_voicepack(name, groups, read_bytes, display_name, log=print, fname=Non
                     by_path[key] = None
                 else:
                     h = hashlib.sha1(data).hexdigest()
+                    if p.startswith("kfwav:"):         # imported again next to its renamed copy: both voicelines stay
+                        h = p
                     if h not in by_hash:
                         obj = _object_name((names or {}).get(p) or display_name(p), taken)   # a renamed voiceline keeps its new name
                         by_hash[h] = obj
@@ -288,7 +290,7 @@ def build_voicepack(name, groups, read_bytes, display_name, log=print, fname=Non
     log("  wrote %s (%d sounds, %d groups, %d bytes)" % (out, len(sounds), len(members), len(data)))
     for f, why in skipped:
         log("  ! skipped %s: %s" % (f, why))
-    return {"path": out, "sounds": len(sounds), "empty": empty, "skipped": skipped}
+    return {"path": out, "sounds": len(sounds), "empty": empty, "skipped": skipped, "stored": by_path}
 
 
 # ----------------------------------------------------------------------------

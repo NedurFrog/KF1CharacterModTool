@@ -1,5 +1,43 @@
 # Changelog
 
+## KF1CMT 0.5
+
+**New**
+
+*Voice*
+- Sound player under the voicelines: name, time, progress bar, play/pause, stop and volume.
+- Imported voicelines go into the sound group that matches their name, at their numbered place.
+- Drop `.wav` files anywhere in the Voice category to import them.
+- Right-click voicelines and choose Export to save them as `.wav` files.
+- Rename voicelines in place with a double-click or F2.
+- Reimport remembers where a voiceline came from. If it doesn't know, it looks for a file with the same name next to your other voicelines.
+- Sounds panel: Up and Down move the selected sounds while the mouse is over the panel.
+- Sounds panel: drop a voiceline between two sounds to insert it there.
+
+**Changed**
+
+*Voice*
+- Rename is no longer in the voiceline right-click menu.
+- Deleting a voiceline also removes its entry from the sound groups instead of leaving an empty one.
+- The "Assigned to" box appears twice as fast.
+- Changing the order of sounds marks the sound group yellow until you save.
+
+*General*
+- Rename boxes show the text cursor.
+
+**Fixed**
+
+*Voice*
+- Voicelines and sound groups stayed yellow after saving.
+- New voicelines that aren't in any sound group are now red.
+- After renaming a voiceline and saving, playing it or saving again could fail.
+- Importing a file again replaced the voiceline made from it even if that one had been renamed.
+- Reimporting a compressed voiceline kept the compressed sound.
+- A deleted voicepack could still show its voicelines under "Choose a voicepack ...".
+
+*Model*
+- The shader panel stayed open when switching to another category.
+
 ## KF1CMT 0.4.1
 
 **New**

@@ -51,8 +51,11 @@
       At.gain.connect(At.ctx.destination),
       (At.gain.gain.value = Wh(Xe("vVolume").value)));
   }
+  // ---- the player under the voicelines. Pl_ = what it holds: the sound, where it is (seconds) and whether it runs
+  var Pl_ = { buf: null, line: null, name: "", uax: null, pos: 0, t0: 0, on: !1, drag: null, run: 0 };
   async function bl(n) {
     if (n) {
+      let run = ++Pl_.run;
       (lp(), At.ctx.state === "suspended" && At.ctx.resume());
       try {
         if (!At.buffers.has(n)) {
@@ -60,16 +63,72 @@
           if (t.error) throw new Error(t.error);
           At.buffers.set(n, await At.ctx.decodeAudioData(Le.b64ToBuf(t.data)));
         }
-        if (At.src)
-          try {
-            At.src.stop();
-          } catch {}
-        let e = At.ctx.createBufferSource();
-        ((e.buffer = At.buffers.get(n)), e.connect(At.gain), e.start(), (At.src = e), (E.lastPlayed = n));
+        if (run !== Pl_.run) return;      // another one was clicked meanwhile
+        (Object.assign(Pl_, { buf: At.buffers.get(n), line: Al(n) || null, name: wl(n), uax: E.uax, drag: null }), (E.lastPlayed = n), plPlay(0));
       } catch (e) {
         Le.log("! can't play " + Le.baseName(n) + ": " + e.message);
       }
     }
+  }
+  function plHalt() {
+    let s = At.src;
+    ((At.src = null), (Pl_.on = !1));
+    if (s)
+      try {
+        ((s.onended = null), s.stop());
+      } catch {}
+  }
+  var plNow = () => Math.min(Pl_.buf ? Pl_.buf.duration : 0, Pl_.on ? At.ctx.currentTime - Pl_.t0 : Pl_.pos);
+  function plPlay(from) {
+    plHalt();
+    if (!Pl_.buf) return;
+    At.ctx.state === "suspended" && At.ctx.resume();
+    let e = At.ctx.createBufferSource();
+    ((e.buffer = Pl_.buf), e.connect(At.gain), (e.onended = () => At.src === e && plStop()), e.start(0, from));
+    ((At.src = e), (Pl_.t0 = At.ctx.currentTime - from), (Pl_.on = !0), plTick());
+  }
+  function plStop() {
+    (Pl_.run++, plHalt(), (Pl_.pos = 0), (Pl_.drag = null), plShow());
+  }
+  function plToggle() {
+    if (Pl_.on) return ((Pl_.pos = plNow()), plHalt(), plShow());
+    if (Pl_.buf && Pl_.pos > 0 && Pl_.pos < Pl_.buf.duration) return plPlay(Pl_.pos);      // paused
+    let one = Pl_.line || (E.sel.size === 1 ? Al([...E.sel][0]) : null);
+    one ? bl(one.path) : plPlay(0);
+  }
+  function plTick() {
+    (plShow(), Pl_.on && requestAnimationFrame(plTick));
+  }
+  function plShow() {
+    let bar = Xe("vpBar"),
+      dur = Pl_.buf ? Pl_.buf.duration : 0,
+      at = Pl_.drag !== null ? Pl_.drag : plNow(),
+      tm = (s) => (Math.floor(s * 10) / 10).toFixed(1),
+      nm = Pl_.line ? Pl_.line.name : Pl_.name,
+      put = (id, s) => Xe(id).textContent !== s && (Xe(id).textContent = s);
+    (put("vpName", nm), put("vpNow", tm(at)), put("vpEnd", tm(dur)));
+    ((bar.max = dur || 1), (bar.value = at), (bar.disabled = !dur), Xh(bar));
+    Xe("vPlayer").classList.toggle("playing", Pl_.on);
+    ((Xe("vpPlay").disabled = !dur && E.sel.size !== 1), (Xe("vpStop").disabled = !Pl_.on && !(Pl_.pos > 0)));
+  }
+  // the lists were drawn again: the player follows a renamed or reimported voiceline and lets go of one that is gone
+  function plSync() {
+    if (Pl_.buf) {
+      let l = Pl_.uax !== E.uax ? null : E.lines.includes(Pl_.line) ? Pl_.line : E.lines.find((x) => x.name === Pl_.name);
+      l ? ((Pl_.line = l), (Pl_.name = l.name)) : (plStop(), Object.assign(Pl_, { buf: null, line: null, name: "" }));
+    }
+    plShow();
+  }
+  function plWire() {
+    let bar = Xe("vpBar");
+    Xe("vVolume").addEventListener("change", () => Xe("vVolume").blur());
+    ((Xe("vpPlay").onclick = plToggle), (Xe("vpStop").onclick = plStop));
+    bar.oninput = () => ((Pl_.drag = +bar.value), plShow());
+    bar.onchange = () => {
+      let to = Math.min(+bar.value, Math.max(0, (Pl_.buf ? Pl_.buf.duration : 0) - 0.01));
+      ((Pl_.drag = null), Pl_.on ? plPlay(to) : ((Pl_.pos = to), plShow()), bar.blur());      // (F2 and Delete go to the lists again)
+    };
+    plShow();
   }
   var Al = (n) => E.lines.find((e) => e.path === n),
     wl = (n) => (n ? (Al(n) || {}).name || Le.baseName(n).replace(/\.wav$/i, "") : "None"),
@@ -583,6 +642,12 @@
         E.groups[t] = [];
       }));
     let e = n ? await Le.api("voice_state", n) : null;
+    if (e && e.uax && !e.dirty) {
+      // the voicepack this character had open was deleted since: nothing of it is shown, the character's own one is opened if there is one
+      let there = () => E.uaxFiles && E.uaxFiles.some((t) => t.toLowerCase() === e.uax.toLowerCase());
+      there() || (await ca());
+      there() || (Le.log(`${e.uax} is no longer in the Killing Floor folder`), (e = null));
+    }
     ((E.uax = null),
       (E.dirty = !1),
       e && e.groups
@@ -835,19 +900,40 @@
   }
   async function fp(n) {
     let e = n.path;
-    if (e.startsWith("kfsnd:")) {
-      let s = await Le.api("pick_files", "wav");
-      if (!s || !s.length) return;
-      e = s[0];
+    // the file it was imported from; asked for only when that is not known or gone
+    let src = await Le.api("voice_source", e, n.name, E.lines.map((l) => l.path).filter((p) => !p.startsWith("kfsnd:")));
+    if (e.startsWith("kfsnd:") || !src.path || !e.endsWith(src.path)) {
+      e = src.path;
+      if (!e) {
+        let s = await Le.api("pick_files", "wav", src.dir || null);
+        if (!s || !s.length) return;
+        e = s[0];
+      }
     }
+    E.lines.some((x) => x !== n && x.path === e) && (e = `kfwav:${Date.now()}|${e}`);      // another voiceline came from this file
     let t = await Le.api("voice_line", e);
     (At.buffers.delete(n.path), At.buffers.delete(e));
     let i = n.name;
     (e !== n.path && dp(n.path, e),
-      Object.assign(n, t, { name: i }),
+      Object.assign(n, t, { name: i, cv: 0 }),
       (E.fresh = E.fresh || new Set()).add(n.path),
-      Le.log(`Reimported ${i}${e !== t.path ? "" : " from " + Le.baseName(e)}`),
+      Le.log(`Reimported ${i} from ${e.replace(/^kfwav:\d+\|/, "")}`),
       Ln());
+  }
+  // the selected voicelines as .wav files, into a folder the user picks
+  async function vcExport(paths) {
+    let items = E.lines.filter((l) => paths.includes(l.path)).map((l) => ({ path: l.path, name: l.name })),
+      fail = (list) => Le.kfDialog("Export failed", `<div class="e small">${list.map(ut).join("<br>")}</div>`, [{ label: "OK", primary: !0 }]),
+      at = await Le.api("export_folder", "voiceexport");
+    if (at.error) return fail([at.error]);
+    if (!at.path || !items.length) return;
+    let c = await Le.api("voice_export_check", items, at.path),
+      go = async () => {
+        let r = await Le.api("voice_export", items, at.path);
+        (Le.log(`Exported ${r.done} voiceline${r.done === 1 ? "" : "s"} to ${at.path}`), r.errors.length && fail(r.errors));
+      };
+    if (!c.exists.length) return go();
+    Le.kfDialog("Export", `<div>Will replace:</div><div class="small">${c.exists.slice(0, 8).map(ut).join("<br>")}${c.exists.length > 8 ? `<br>... and ${c.exists.length - 8} more` : ""}</div>`, [{ label: "CANCEL" }, { label: "EXPORT", primary: !0, onClick: go }]);
   }
   // lower the sample rate / mono / 8-bit of the selected voicelines; only the copy in memory changes until the voicepack is saved
   async function vcCompress(paths) {
@@ -905,56 +991,158 @@
       ],
     );
   }
-  function pp(n) {
-    (Le.kfDialog(
-      "Rename voiceline",
-      `<input id="kdName" class="kname" value="${ut(n.name)}" spellcheck="false"><div class="e small" id="kdNameErr"></div>`,
-      [
-        { label: "CANCEL" },
-        {
-          label: "OK",
-          primary: !0,
-          keepOpen: !0,
-          onClick: () => {
-            let e = Xe("kdName").value.trim();
-            Xe("kdNameErr").className = "e small";
-            if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(e)) {
-              Xe("kdNameErr").textContent = "Use letters, digits and _ only, starting with a letter.";
-              return;
-            }
-            if (E.lines.some((t) => t !== n && t.name.toLowerCase() === e.toLowerCase())) {
-              Xe("kdNameErr").className = "w small";                       // yellow: a warning, not a broken name
-              Xe("kdNameErr").textContent = "Another voiceline already uses the same name.";
-              return;
-            }
-            (Le.closeDialog(), (n.name = e), la(), Ln());
-          },
-        },
-      ],
-    ),
-      setTimeout(() => {
-        let e = Xe("kdName");
-        e && (e.focus(), e.select());
-      }, 0));
+  // Look_Out_2 goes right after Look_Out_1, or else right before Look_Out_3; without such neighbours to the end
+  function __vPlace(arr, p) {
+    let key = (q) => {
+        let m = /^(.*?)[ _-]*(\d*)$/.exec(((q && Al(q)) || {}).name || "");
+        return [m[1].toLowerCase(), +m[2] || 0];
+      },
+      [stem, num] = key(p),
+      lo = -1,
+      hi = -1;
+    arr.forEach((q, i) => {
+      if (!q) return;
+      let [s, n] = key(q);
+      if (s !== stem) return;
+      if (n <= num) (lo < 0 || n >= key(arr[lo])[1]) && (lo = i);
+      else (hi < 0 || n < key(arr[hi])[1]) && (hi = i);
+    });
+    arr.splice(lo >= 0 ? lo + 1 : hi >= 0 ? hi : arr.length, 0, p);
   }
+  // a voiceline is renamed where it is listed, as in Explorer; `at` = its place under Sounds when it is renamed there
+  function pp(n, at) {
+    __veCommit();
+    E.vedit = { path: n.path, at, text: n.name, text0: n.name, fresh: !0 };
+    on();
+  }
+  function __veFree(e, v) {
+    return /^[A-Za-z][A-Za-z0-9_]*$/.test(v) && !E.lines.some((t) => t.path !== e.path && t.name.toLowerCase() === v.toLowerCase());
+  }
+  function __veCommit() {
+    let e = E.vedit;
+    if (!e) return;
+    E.vedit = null;
+    let n = Al(e.path),
+      v = e.text.trim();
+    if (!n || !v || v === e.text0 || !__veFree(e, v)) return on();
+    n.name = v;
+    Le.api("voice_pin", n.path);
+    (E.fresh = E.fresh || new Set()).add(n.path);
+    (la(), Ln());
+    let row = e.at === void 0 && Xe("vLines").querySelector(`.vline[data-i="${E.lines.indexOf(n)}"]`);      // the list is sorted by name: it may have moved
+    row && row.scrollIntoView({ block: "nearest" });
+  }
+  function __veWire() {
+    let e = E.vedit;
+    if (!e) return;
+    let inp = document.querySelector("#vLines .tvedit, #vArray .tvedit");
+    if (!inp) return void (E.vedit = null);
+    let fit = () => inp.classList.toggle("bad", !!e.text.trim() && e.text !== e.text0 && !__veFree(e, e.text.trim()));      // red: the name is taken or can't be used
+    inp.focus({ preventScroll: !0 });
+    if (e.fresh) (inp.select(), inp.scrollIntoView({ block: "nearest" }), (e.fresh = !1));
+    else inp.setSelectionRange(inp.value.length, inp.value.length);
+    ["mousedown", "mouseup", "click", "dblclick", "contextmenu"].forEach((t) => inp.addEventListener(t, (ev) => ev.stopPropagation()));
+    inp.oninput = () => {
+      let c = inp.value.replace(/[^A-Za-z0-9_]/g, "");
+      (c !== inp.value && (inp.value = c), (e.text = c), fit());
+    };
+    inp.onkeydown = (ev) => {
+      ev.stopPropagation();
+      if (ev.key === "Enter") return void (ev.preventDefault(), inp.classList.contains("bad") || __veCommit());
+      ev.key === "Escape" && (ev.preventDefault(), (e.text = e.text0), __veCommit());
+    };
+    inp.onblur = () => {
+      E.vedit !== e || e.wait || !inp.isConnected || E.vswap || __veCommit();
+    };
+    fit();
+  }
+  // a click anywhere else takes the name. In the lists it waits for the button to come up: they are drawn again, and the click would be lost
+  document.addEventListener(
+    "mousedown",
+    (ev) => {
+      let e = E.vedit,
+        t = ev.target;
+      if (!e || !t.closest || t.closest(".tvedit")) return;
+      if (!t.closest("#vGroups, #vLines, #vArray")) return __veCommit();
+      e.wait = !0;
+      document.addEventListener("mouseup", () => setTimeout(() => E.vedit === e && __veCommit(), 0), { capture: !0, once: !0 });
+    },
+    !0,
+  );
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key !== "F2" || ev.repeat || !Le || Le.state.tab !== "voice" || E.official) return;
+    if (/^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || "")) return;
+    let d = document.getElementById("kfDialog");
+    if (d && getComputedStyle(d).display !== "none") return;
+    let at = E.cur && E.asel.size === 1 ? [...E.asel][0] : void 0,
+      n = at !== void 0 ? Al(E.groups[E.cur][at]) : E.sel.size === 1 ? Al([...E.sel][0]) : null;
+    n && (ev.preventDefault(), pp(n, at));
+  });
+  // Up / Down with the mouse in the Sounds panel: the selected sounds change places with the one above / below them
+  document.addEventListener(
+    "keydown",
+    (ev) => {
+      let up = ev.key === "ArrowUp";
+      if ((!up && ev.key !== "ArrowDown") || ev.ctrlKey || ev.altKey || ev.shiftKey || !Le || Le.state.tab !== "voice" || E.official || E.vedit || !E.cur || !E.asel.size) return;
+      let r = Xe("vArray"),
+        d = document.getElementById("kfDialog");
+      if (!r.closest(".panel").matches(":hover") || (d && getComputedStyle(d).display !== "none")) return;
+      (ev.preventDefault(), ev.stopImmediatePropagation());
+      let g = E.groups[E.cur],
+        sel = new Set(),
+        moved = !1;
+      [...E.asel].sort((x, y) => (up ? x - y : y - x)).forEach((i) => {
+        let to = up ? i - 1 : i + 1;
+        if (to < 0 || to >= g.length || sel.has(to)) return void sel.add(i);      // at the end, or behind one that is
+        ([g[i], g[to]] = [g[to], g[i]]), sel.add(to), (moved = !0);
+      });
+      if (!moved) return;
+      (E.asel = sel), (E.aanchor = null);
+      let top = r.scrollTop;
+      Ln();
+      r.scrollTop = top;
+      let rows = [...r.querySelectorAll(".arow.sel")],
+        row = up ? rows[0] : rows[rows.length - 1];
+      row && row.scrollIntoView({ block: "nearest" });
+    },
+    !0,
+  );
+  // two quick clicks on a name, too. (No "dblclick" comes here: the first click draws the lists again, so the clicks are compared by voiceline)
+  var __veClick = null;
+  document.addEventListener(
+    "mousedown",
+    (ev) => {
+      let was = __veClick,
+        nm = ev.button === 0 && !ev.ctrlKey && !ev.shiftKey && Le && Le.state.tab === "voice" && !E.official && ev.target.closest && ev.target.closest("#vLines .vn, #vArray .an"),
+        row = nm && nm.closest(".vline, .arow");
+      __veClick = null;
+      if (!row) return;
+      let i = +row.dataset.i,
+        at = row.classList.contains("arow") ? i : void 0,
+        n = at === void 0 ? E.lines[i] : Al(E.groups[E.cur][i]);
+      if (!n) return;
+      if (!was || was.path !== n.path || was.at !== at || ev.timeStamp - was.t > 400) return void (__veClick = { path: n.path, at, t: ev.timeStamp });
+      document.addEventListener("mouseup", (up) => Math.abs(up.clientX - ev.clientX) + Math.abs(up.clientY - ev.clientY) < 5 && setTimeout(() => E.lines.includes(n) && pp(n, at), 0), { capture: !0, once: !0 });
+    },
+    !0,
+  );
   function Gh(n) {
     let e = E.groupNames.filter((i) => (E.groups[i] || []).some((s) => n.includes(s)));
     if (!e.length) return Vh(n);
     let t = n.length === 1 ? (Al(n[0]) || {}).name : `${n.length} voicelines`;
     Le.kfDialog(
       `Delete ${t}?`,
-      `<div class="w">It is assigned to: ${ut(e.join(", "))}</div><div class="small">Those entries become empty.</div>`,
+      `<div class="w">It is assigned to: ${ut(e.join(", "))}</div>`,
       [{ label: "NO" }, { label: "YES", primary: !0, onClick: () => Vh(n) }],
     );
   }
   function Vh(n) {
     let e = new Set(n);
     ((E.lines = E.lines.filter((t) => !e.has(t.path))),
-      vgAll().flatMap((G) => Object.values(G)).forEach((t) =>
-        t.forEach((i, s) => {
-          e.has(i) && (t[s] = null);
-        }),
-      ),
+      vgAll().flatMap((G) => Object.values(G)).forEach((t) => {
+          for (let s = t.length - 1; s >= 0; s--) e.has(t[s]) && t.splice(s, 1);      // its entries go too; empty ones added with + stay
+      }),
+      E.asel.clear(),
       e.forEach((t) => E.sel.delete(t)),
       Ln());
   }
@@ -1011,7 +1199,10 @@
   );
   function on() {
     if ((__vFoot(), E.gref !== E.groups && cp(), !Le || Le.state.tab !== "voice")) return;
+    plSync();
     (hr(), vgRender());
+    E.vswap = !0;      // the lists are drawn again: the name being typed stays open
+    let __ve = (p, at) => (E.vedit && E.vedit.path === p && E.vedit.at === at ? `<input class="tvedit" value="${ut(E.vedit.text)}" spellcheck="false">` : null);
     let n = Xe("vGroups");
     ((n.innerHTML = ""),
       E.groupNames.forEach((a) => {
@@ -1019,7 +1210,7 @@
           l = document.createElement("div");
         let __was = (E.saved && E.saved[a]) || new Set(),
           __now = (E.groups[a] || []).filter(Boolean),
-          __chg = !!E.renamedFrom || __now.length !== (__was.n ?? __was.size) || __now.some((p) => !__was.has(p) || (E.fresh && E.fresh.has(p)));
+          __chg = !!E.renamedFrom || __now.length !== (__was.n ?? __was.size) || __now.some((p) => !__was.has(p) || (E.fresh && E.fresh.has(p))) || [...__was].join("|") !== [...new Set(__now)].join("|");      // (the last one: another order)
         ((l.className = "vrow clickable" + (o ? (__chg ? " fresh" : "") : " empty") + (E.cur === a ? " sel" : "")), (l.dataset.g = a));
         let c = E.objects[a] && E.objects[a][0] !== a ? E.objects[a][0] : "";
         ((l.innerHTML = `<span class="vn">${ut(a)}${c ? ` <span class="vc">${ut(c)}</span>` : ""}</span><span class="vc">${o || ""}</span>`),
@@ -1059,7 +1250,7 @@
             a.problems && a.problems.length
               ? `<span class="vp" title="${ut(a.problems.join(", "))}">${ut(h)}</span>`
               : `<span class="vc">${ut(h)}</span>`;
-        ((c.innerHTML = `<span class="vn">${ut(a.name)}</span>${p}`),
+        ((c.innerHTML = `${__ve(a.path, void 0) || `<span class="vn">${ut(a.name)}</span>`}${p}`),
           s.has(a.path) &&
             (c.dataset.tip =
               `Assigned to :
@@ -1072,20 +1263,21 @@
     let r = Xe("vArray");
     if (((Xe("vArrayHead").textContent = "Sounds"), (Xe("vAdd").disabled = Xe("vEmpty").disabled = !E.cur), (r.innerHTML = ""), !E.cur)) {
       r.innerHTML = "";
-      return;
+      return void ((E.vswap = !1), __veWire());
     }
     ((E.groups[E.cur] || []).forEach((a, o) => {
       let l = document.createElement("div"),
         c = a && E.saved && !(E.saved[E.cur] || new Set()).has(a);
       ((l.className = "arow clickable" + (E.asel.has(o) ? " sel" : "") + (c ? " fresh" : "")),
         (l.dataset.i = o),
-        (l.innerHTML = `<button class="kbtn ax" data-x="${o}" title="Remove">X</button><span class="an${a ? "" : " none"}">${ut(wl(a))}</span>`),
+        (l.innerHTML = `<button class="kbtn ax" data-x="${o}" title="Remove">X</button>${(a && __ve(a, o)) || `<span class="an${a ? "" : " none"}">${ut(wl(a))}</span>`}`),
         (l.querySelector(".ax").onclick = (h) => {
           (h.stopPropagation(), E.groups[E.cur].splice(o, 1), E.asel.clear(), Ln());
         }),
         r.appendChild(l));
     }),
       r.insertAdjacentHTML("beforeend", '<div class="aappend" id="vAppend">Drag voiceline here</div>'));
+    ((E.vswap = !1), __veWire());
   }
   function mp() {
     let n = Xe("vLines"),
@@ -1103,7 +1295,7 @@
       p = (u) => u && u.closest && u.closest(".vline"),
       d = (u, g, _, f, m) => u.right > g && u.left < f && u.bottom > _ && u.top < m;
     (i.addEventListener("mousedown", (u) => {
-      if (u.button !== 0 || u.target.closest("button, select, input, .ax, #vVolume")) return;
+      if (u.button !== 0 || u.target.closest("button, select, input, .ax, #vVolume, #vPlayer")) return;
       let g = n.getBoundingClientRect(),
         _ = p(u.target);
       ((h = u.target), (r = u.clientX), (a = u.clientY), (o = u.clientY - g.top + n.scrollTop), (l = _ ? E.lines[+_.dataset.i] : null));
@@ -1207,6 +1399,7 @@
             t.classList.remove("hidden"),
             Object.assign(t.style, { left: u.clientX + 14 + "px", top: u.clientY + 10 + "px" }),
             document.querySelectorAll("#vArray .drop").forEach((T) => T.classList.remove("drop")),
+            document.querySelectorAll("#vArray .insb, #vArray .insa").forEach((T) => T.classList.remove("insb", "insa")),
             Xe("vAppend") && (Xe("vAppend").textContent = "Drag voiceline here"),
             (c = null),
             !E.cur)
@@ -1214,8 +1407,15 @@
             return;
           let f = document.elementFromPoint(u.clientX, u.clientY),
             m = f && f.closest && f.closest(".arow"),
-            M = f && f.closest && f.closest("#vAppend, #vArray");
-          if (m) {
+            M = f && f.closest && f.closest("#vAppend, #vArray"),
+            rows = M ? [...document.querySelectorAll("#vArray .arow")] : [],
+            // the gap between two sounds (and 6 px of each of them): it goes in between; on a sound itself: it takes its place
+            gap = rows.findIndex((T, S) => {
+              let R = T.getBoundingClientRect();
+              return u.clientY < R.top + 6 && (S === 0 || u.clientY > rows[S - 1].getBoundingClientRect().bottom - 6);
+            });
+          if (gap >= 0) ((c = { ins: gap }), rows[gap].classList.add("insb"));
+          else if (m && !(m === rows[rows.length - 1] && u.clientY > m.getBoundingClientRect().bottom - 6)) {
             ((c = +m.dataset.i),
               document.querySelectorAll("#vArray .arow").forEach((S) => {
                 let R = +S.dataset.i;
@@ -1253,7 +1453,13 @@
             if ((t.classList.add("hidden"), E.cur && c !== null)) {
               let g = E.lines.filter((f) => E.sel.has(f.path)).map((f) => f.path),
                 _ = E.groups[E.cur];
-              (c === "end"
+              document.querySelectorAll("#vArray .insb, #vArray .insa").forEach((f) => f.classList.remove("insb", "insa"));
+              if (c.ins !== void 0) {
+                // one that is in this sound group already moves there
+                let before = _.slice(0, c.ins).filter((f) => !g.includes(f)),
+                  after = _.slice(c.ins).filter((f) => !g.includes(f));
+                (_.splice(0, _.length, ...before, ...g, ...after), E.asel.clear(), Ln());
+              } else (c === "end"
                 ? _.push(...g)
                 : g.forEach((f, m) => {
                     _[c + m] = f;
@@ -1300,16 +1506,29 @@
           E.sel.size && Gh([...E.sel]);
         }
       }),
+      plWire(),
       (Xe("vImport").onclick = async () => __vImportLines(await Le.api("voice_import"))),
       (window.__vImportWavs = async (paths) => {
         if (E.official || Le.state.tab !== "voice") return;
         __vImportLines((await Le.api("voice_lines_info", paths)) || []);
       }),
       (window.__vImportLines = async (u) => {
-        let g = new Set(E.lines.map((f) => f.path));
+        u = u || [];
+        // only a voiceline of the same name is replaced. One made from this file but renamed since stays as it is: the file comes in next to it
+        let same = (f) => E.lines.find((x) => x.name.toLowerCase() === f.name.toLowerCase()),
+          own = [];
+        u.forEach((f, i) => {
+          let o = same(f);
+          E.lines.some((x) => x !== o && x.path === f.path) ? (f.path = `kfwav:${Date.now()}${i}|${f.path}`) : own.push(f.path);
+        });
+        let again = [
+          ...((await Le.api("voice_unpin", own)) || []),
+          ...(own.length < u.length ? (await Le.api("voice_lines_info", u.map((f) => f.path).filter((p) => p.startsWith("kfwav:")))) || [] : []),
+        ];
+        u.forEach((f) => Object.assign(f, again.find((x) => x.path === f.path)));
         ((E.fresh = E.fresh || new Set()),
           u.forEach((f) => {
-            let o = E.lines.find((x) => x.name.toLowerCase() === f.name.toLowerCase() || x.path === f.path);
+            let o = same(f);
             if (!o) return ((f.vg = E.vg), E.lines.push(f), E.fresh.add(f.path));
             At.buffers.delete(o.path);
             At.buffers.delete(f.path);
@@ -1318,6 +1537,19 @@
             Le.log(`Updated voiceline ${keep} from ${Le.baseName(f.path)}`);
           }),
           la());
+        // those in no sound group yet go to the one their name matches (one only, picked as Auto Assign does)
+        let used = new Set(vgAll().flatMap((G) => Object.values(G)).flat()),
+          into = E.groups,
+          loose = E.lines.filter((l) => !used.has(l.path) && vgIn(l) && u.some((f) => f.path === l.path)),
+          found = loose.length ? (await Le.api("voice_auto_assign", loose.map((l) => ({ path: l.path, name: l.name })), E.groupNames)) || {} : {},
+          put = [];
+        into === E.groups &&
+          Object.keys(found).forEach((k) => {
+            let g = E.groupNames.find((x) => x.toLowerCase() === k.toLowerCase());
+            g && found[k].forEach((p) => (__vPlace((E.groups[g] = E.groups[g] || []), p), put.push(`${Le.baseName(p.replace(/^kfwav:\d+\|/, ""))} has been assigned to ${g}`)));
+          });
+        put.forEach((x) => Le.log(x));
+        put.length && window.__vNote(put.length === 1 ? put[0] : `${put.length} files have been assigned to their sound groups`);
         let _ = u.filter((f) => f.problems.length);
         // they are somewhere in the list: show the first one
         setTimeout(() => {
@@ -1332,7 +1564,7 @@
               _.slice(0, 8)
                 .map((f) => `<div class="w small">${ut(f.name)}: ${ut(f.problems.join(", "))}</div>`)
                 .join("") +
-                `${_.length > 8 ? `<div class="small">... and ${_.length - 8} more</div>` : ""}<div class="small">They are listed in orange and will be left out of the voicepack. Convert them to mono, 22050 Hz, 8-bit PCM.</div>`,
+                `${_.length > 8 ? `<div class="small">... and ${_.length - 8} more</div>` : ""}<div class="small">Their format is shown in orange and they will be left out of the voicepack. Convert them to mono, 22050 Hz, 8-bit PCM.</div>`,
               [{ label: "OK", primary: !0 }],
             ));
       }),
@@ -1461,9 +1693,9 @@
           (E.sel.has(_.path) || ((E.sel = new Set([_.path])), (E.anchor = _.path), on()),
           Le.popMenuAt(u.clientX, u.clientY, [
             ["Move to", vgMoveMenu()],
+            ["Export", () => vcExport([...E.sel])],
             ["Compress", () => vcCompress([...E.sel])],
             ["Reimport", () => fp(_)],
-            ["Rename", () => pp(_)],
             ["Delete", () => Gh([...E.sel])],
           ]));
       }),
@@ -1489,11 +1721,23 @@
               }
               E.renamedFrom = null;
               (await ca(), await Pl(u));
+            } else if (S) {
+              // read again as it is in the file now: a renamed sound can only be found under its new name. What was open stays open
+              let at = { vg: E.vg, cat: E.cat, cur: E.cur, top: ["vGroups", "vLines", "vArray"].map((i) => Xe(i).scrollTop) };
+              await Pl(u);
+              if (E.uax === u) {
+                at.vg !== E.vg && vgSwitch(at.vg);
+                E.cats && E.cats.includes(at.cat) && (E.cat = at.cat);
+                at.cur && E.groups[at.cur] && (E.cur = at.cur);
+                on();
+                ["vGroups", "vLines", "vArray"].forEach((i, k) => (Xe(i).scrollTop = at.top[k]));
+              }
             }
             S &&
               ((E.uax = u),
               ps(),
               hr(),
+              on(),      // saved: nothing is yellow any more
               Le.kfDialog(
                 "Save successful",
                 `<div>${ut(Hi(u))} was saved: ${S.sounds} sounds.</div>${S.skipped.length ? `<div class="w small">${S.skipped.length} file(s) left out (see Log).</div>` : ""}`,
@@ -25000,7 +25244,7 @@ void main() {
               c = n.offsetHeight;
             ((n.style.left = Math.max(4, Math.min(window.innerWidth - l - 4, i - l / 2)) + "px"),
               (n.style.top = Math.max(4, s - c - 14) + "px"));
-          }, 500)));
+          }, t.classList.contains("vline") ? 250 : 500)));      // a voiceline's "Assigned to" comes twice as fast
     }),
       document.addEventListener("mousedown", r),
       document.addEventListener("wheel", r, { passive: !0 }),
@@ -26460,6 +26704,17 @@ void main() {
     });
   }
   window.__vLoading = (p) => ((window.__vPct = p), _updDirty());      // the Voice tab opens a voicepack (null = done)
+  // bottom left of the Voice tab for a few seconds: where imported files went
+  var __vNoteText = "",
+    __vNoteTimer = 0;
+  window.__vNote = (text) => {
+    let n = ee("charDirty");
+    (clearTimeout(__vNoteTimer), (__vNoteText = text), n.classList.remove("fade"), _updDirty());
+    __vNoteTimer = setTimeout(() => {
+      __vNoteText && A.tab === "voice" && n.classList.add("fade");
+      __vNoteTimer = setTimeout(() => ((__vNoteText = ""), _updDirty()), 600);
+    }, 2000);
+  };
   function _updDirty() {
     __markSlots();
     __scaleMark();
@@ -26467,9 +26722,15 @@ void main() {
     let n = ee("charDirty");
     if (!n) return;
     let vp = A.tab === "voice" ? window.__vPct : null;
+    (A.tab !== "voice" || !__vNoteText || vp != null) && n.classList.remove("fade");      // only the note fades
     if ((__lpDepth > 0 && A.tab === "char") || vp != null) {
       n.classList.remove("hidden", "dirty", "clean", "locked");
       n.textContent = `LOADING... ${Math.round(vp != null ? vp : __lpPct)}%`;
+      return;
+    }
+    if (A.tab === "voice" && __vNoteText) {
+      n.classList.remove("hidden", "dirty", "locked");
+      (n.classList.add("clean"), (n.textContent = __vNoteText));
       return;
     }
     let e = A.tab === "char" && !!A.psk;
@@ -29116,11 +29377,15 @@ void main() {
     if (id === "portrait" || id === "sleeves") return __isMat(key) ? void 0 : (id !== "portrait" && A.tvDirty.add(key), __openDetail(id), __setExtra(id, key));
     A.slots[+id] && __dropOnSlot(+id, key);
   }
+  // sound files can be let go anywhere in the Voice category, only not on a message box
+  function __vDropOk(el) {
+    return Le.state.tab === "voice" && !E.official && !(el && el.closest && el.closest("#kfDialog, #busyBox"));
+  }
   function __dropFromDisk(paths, x, y) {
     // a .psk dropped on the 3D view is imported, like the "Import .psk here" click
     let wavs = (paths || []).filter((p) => /\.wav$/i.test(p)),
       here = wavs.length && document.elementFromPoint(x, y);
-    if (here && here.closest && here.closest("#vLinesP") && window.__vImportWavs) return void window.__vImportWavs(wavs);
+    if (wavs.length && __vDropOk(here) && window.__vImportWavs) return void window.__vImportWavs(wavs);
     let psk = (paths || []).find((p) => /\.psk$/i.test(p)),
       at = psk && document.elementFromPoint(x, y);
     if (psk && at && at.closest && at.closest("#p3d") && A.cfg.kf_ok) return void __dropPsk(psk);
@@ -29145,7 +29410,7 @@ void main() {
     let files = ev.dataTransfer && [...(ev.dataTransfer.types || [])].includes("Files");
     window.__dragPos = { x: ev.clientX, y: ev.clientY };
     window.__tvOver = !!(ev.target.closest && ev.target.closest("#texViewer"));
-    ee("vLinesP") && ee("vLinesP").classList.toggle("drop", !!files && Le.state.tab === "voice" && !E.official && !!(ev.target.closest && ev.target.closest("#vLinesP")));
+    ee("vLinesP") && ee("vLinesP").classList.toggle("drop", !!files && __vDropOk(ev.target));
     ee("p3d") && ee("p3d").classList.toggle("drop", !!files && !!(ev.target.closest && ev.target.closest("#p3d")) && !!A.cfg.kf_ok);
     ee("fpBox") && ee("fpBox").classList.toggle("drop", !!files && A.view === "sleeves" && !!(ev.target.closest && ev.target.closest("#fpBox")));
     files && (ev.preventDefault(), (ev.dataTransfer.dropEffect = "copy"));
@@ -29349,6 +29614,7 @@ void main() {
       foreign = !slot;
     if (foreign) {
       let r = await Ne("material_info", p.slice(5));
+      if (A.tab !== "char") return;      // left meanwhile
       if (!r || r.error) return Tt("Cannot open " + Ve(__texName(p)), `<div class="e">${Ve((r && r.error) || "not readable")}</div>`, [{ label: "OK", primary: !0 }]);
       slot = Df(r.material);
       (Object.assign(slot, { cls: r.cls || slot.cls, dds: r.dds }), Object.assign(slot.flags, r.flags || {}), Object.assign(slot.shader, r.shader || {}), r.combiner && (slot.combiner = Object.assign(slot.combiner || {}, r.combiner)));
@@ -30279,6 +30545,7 @@ void main() {
     );
   }
   function or(n) {
+    A.tab !== n && __popClose();      // a shader's panel belongs to the category it was opened in
     ((A.tab = n),
       ee("tabLog").classList.toggle("on", n === "log"),
       ee("tabChar").classList.toggle("on", n === "char"),
@@ -30301,7 +30568,7 @@ void main() {
       ee("btnVoiceDel").classList.toggle("hidden", n !== "voice"),
       _updDirty(),
       n === "char" && ml(),
-      n !== "voice" && At.src && (() => { try { At.src.stop(); } catch {} At.src = null; })(),
+      n !== "voice" && plStop(),
       n === "voice" && on(),
       n === "compile" && Nl());
   }
@@ -30447,7 +30714,7 @@ void main() {
         se.lastBox !== se.box.clientWidth + "x" + se.box.clientHeight && Mh(),
         se.renderer.render(se.scene, se.camera)));
   }
-  const APP_VERSION = "0.4.1";      // the release number shown in the Log
+  const APP_VERSION = "0.5";      // the release number shown in the Log
   (async () => (
     ml(),
     np(),

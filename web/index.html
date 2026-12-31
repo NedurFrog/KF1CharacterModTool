@@ -17,7 +17,7 @@
   * { box-sizing: border-box; cursor: inherit; }
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); overflow: hidden; user-select: none; cursor: var(--cur); }
   button, .clickable, .perk, .tile, input[type=checkbox], label, input[type=range] { cursor: var(--cur-hand) !important; }
-  input[type=number], textarea, #charname { cursor: text !important; }
+  input[type=number], textarea, #charname, .tvedit, .kname { cursor: text !important; }
   #root { display: grid; grid-template-rows: 46px 1fr 42px; height: 100%; }
   #topbar { display: flex; align-items: center; gap: 4px; padding: 0 8px; background: linear-gradient(#2a2a2a, #161616); border-bottom: 1px solid #000; }
   #info { position: absolute; left: 6px; top: 4px; right: 6px; pointer-events: none; z-index: 2; }
@@ -154,15 +154,27 @@
   .vrow .vc { color: #8a8a8a; font-size: 13px; }
   .vrow.empty .vn { color: #ff4b4b; }                 /* a sound group with no voiceline */
   .vline.unused .vn { color: #ff4b4b; }               /* a voiceline in no sound group */
-  .vrow.fresh .vn, .vline.fresh:not(.unused) .vn { color: #f0c43c; }   /* new / updated until the voicepack is saved */
+  .vrow.fresh:not(.unused) .vn { color: #f0c43c; }   /* new / updated until the voicepack is saved */
   .arow.fresh .an { color: #f0c43c; }
   .vrow.sel { background: #5a1f1f; border-color: #ff6b6b; color: #fff; }
-  .vrow.bad .vn { color: #ff8a3c; }
+  .vrow.bad:not(.unused) .vn { color: #ff8a3c; }   /* wrong format; in no sound group it is red like the others, only its format is orange */
   .vrow .vp { color: #ff8a3c; font-size: 12px; }
-  #vLines { top: 78px; bottom: 6px; }
+  #vLines { top: 78px; bottom: 74px; }
+  /* player: name and time above, buttons and progress below */
+  #vPlayer { position: absolute; left: 6px; right: 6px; bottom: 6px; height: 64px; padding: 5px 8px 4px; box-sizing: border-box; border: 1px solid #2c2c2c; background: #0d0d0d;
+             display: grid; grid-template-columns: minmax(0, 1fr) minmax(150px, 38%); grid-template-rows: 20px 30px; column-gap: 14px; row-gap: 3px; align-items: center; }
+  #vpName { font-size: 15px; color: #ddd; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #vpNow, #vpEnd { font-size: 13px; color: #a8a8a8; font-variant-numeric: tabular-nums; min-width: 27px; }
+  #vpNow { text-align: right; }
+  #vpVol { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; align-items: center; }
+  #vpRow { grid-column: 1 / 3; display: grid; grid-template-columns: 38px 38px auto minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+  #vpRow .kbtn { height: 28px; min-width: 0; padding: 0; display: flex; align-items: center; justify-content: center; }
+  #vpRow svg { width: 13px; height: 13px; fill: currentColor; }
+  #vPlayer .ipa, #vPlayer.playing .ipl { display: none; }
+  #vPlayer.playing .ipa { display: block; }
   #vGrp { width: 100%; height: 30px; font-size: 16px; }
   #vTools { position: absolute; left: 6px; right: 6px; top: 6px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; align-items: center; }
-  #vBottom { position: absolute; left: 6px; right: 6px; top: 42px; height: 30px; display: grid; grid-template-columns: auto auto auto minmax(0, 1fr); gap: 8px; align-items: center; }
+  #vBottom { position: absolute; left: 6px; right: 6px; top: 42px; height: 30px; display: grid; grid-template-columns: auto auto minmax(0, 1fr); gap: 8px; align-items: center; }
   #vAdd { width: 30px; height: 30px; min-width: 0; font-size: 22px; padding: 0 !important; line-height: 1; display: flex; align-items: center; justify-content: center; }
   .vvol { color: #8f8f8f; font-size: 15px; }
   #vBand { position: fixed; border: 1px solid #ff6b6b; background: rgba(255, 90, 90, .15); pointer-events: none; z-index: 3; }
@@ -364,6 +376,7 @@
   .tn .tvedit { background: #111; color: #fff; border: 1px solid #9a9a9a; font: inherit; height: 20px; line-height: 18px; margin: 1px 0; padding: 0 4px; width: calc(100% - 8px); outline: none; box-sizing: border-box; }
   .tnm:has(.tvedit) { max-height: none; overflow: visible; padding: 0; }
   .tnm .tvedit { display: block; width: 100%; background: #111; color: #fff; border: 1px solid #9a9a9a; font: inherit; line-height: 16px; text-align: center; word-break: break-all; padding: 0 2px; margin: 0; resize: none; overflow: hidden; outline: none; box-sizing: border-box; }
+  .vrow .tvedit, .arow .tvedit { width: 100%; height: 22px; background: #111; color: #fff; border: 1px solid #9a9a9a; font: inherit; line-height: 20px; margin: 0 0 0 -5px; padding: 0 4px; outline: none; box-sizing: border-box; }
   .tvedit { user-select: text; }
   .tvedit::selection { background: #1c4f86; color: #fff; }
   .tvedit.bad, .tn .tvedit.bad, .tnm .tvedit.bad { color: #ff4b4b; border-color: #ff4b4b; }      /* the name is taken */
@@ -407,6 +420,9 @@
   body.kfart input.kslider::-webkit-slider-runnable-track { border: none;
        background: var(--t-SliderFillBlurry) left center / var(--pct) 100% no-repeat, var(--t-SliderBarDisabled) center / 100% 100%; }
   body.kfart input.kslider::-webkit-slider-thumb { border-radius: 0; background: var(--t-SliderGripBlurry) center / 100% 100% no-repeat; }
+  #vVolume.kslider { height: 16px; }      /* thinner than the progress bar under it */
+  #vVolume.kslider::-webkit-slider-runnable-track { height: 7px; }
+  #vVolume.kslider::-webkit-slider-thumb { width: 28px; height: 15px; margin-top: -4px; }
   #effects .muted { color: #8a8a8a; }
   #effects .kv { color: #bbb; }
   #effects .row { display: flex; gap: 10px; align-items: center; margin-top: 10px; }
@@ -433,7 +449,8 @@
   #log { position: absolute; inset: 0; overflow: auto; padding: 10px 14px; font: 13px/18px Consolas, monospace; white-space: pre-wrap; user-select: text; }
   #log .err { color: var(--red); } #log .warn { color: #f0b23c; } #log .done { color: #9ad69a; }
   .cpk { display: inline-grid; grid-template-columns: auto auto auto; column-gap: 10px; row-gap: 4px; text-align: left; margin-bottom: 10px; }
-  body.vofficial #vBottom { grid-template-columns: auto minmax(0, 1fr); }
+  body.vofficial #vBottom { display: none; }
+  body.vofficial #vLines { top: 42px; }
   body.vofficial #vImport, body.vofficial #vAuto, body.vofficial #vArrBtns, body.vofficial #vAppend { display: none !important; }
   body.vofficial #vArray .ax { visibility: hidden; pointer-events: none; }
   #officialNote { font-size: 17px; color: #ff4d4d; margin-left: auto; text-align: right; padding-right: 8px; }
@@ -449,6 +466,7 @@
   #btnDelOne:not(.hidden) + #btnDelChar { margin-left: 0; }
   #btnDelChar { margin-left: auto; }
   #charDirty { font-size: 15px; white-space: nowrap; }
+  #charDirty.fade { opacity: 0; transition: opacity .6s; }
   #charDirty.dirty { color: #f0c43c; }
   #charDirty.clean { color: #9ad69a; }
   #charDirty.locked { color: #ff4b4b; }
@@ -604,8 +622,9 @@
       <div class="panel" id="vGroupsP"><div class="phead">Sound Groups</div><div class="pbody"><div id="vGroups" class="vlist"></div></div></div>
       <div class="panel" id="vLinesP"><div class="phead">Voicelines</div><div class="pbody">
         <div id="vTools"><select class="kcombo" id="vUax"></select><select class="kcombo" id="vGrp"></select></div>
-        <div id="vBottom"><button class="kbtn small" id="vImport" data-tip="Import .wav files">Import</button><button class="kbtn small" id="vAuto" data-tip="Fill every sound group with the voicelines named after it (e.g. Auto_Drop_Cash_1, Follow_me02 ...)">Auto Assign</button><span class="vvol">Volume</span><input id="vVolume" class="kslider" type="range" min="0" max="1" step="0.01" value="0.2"></div>
+        <div id="vBottom"><button class="kbtn small" id="vImport" data-tip="Import .wav files">Import</button><button class="kbtn small" id="vAuto" data-tip="Fill every sound group with the voicelines named after it (e.g. Auto_Drop_Cash_1, Follow_me02 ...)">Auto Assign</button></div>
         <div id="vLines" class="vlist"></div>
+        <div id="vPlayer"><span id="vpName"></span><div id="vpVol"><span class="vvol">Volume</span><input id="vVolume" class="kslider" type="range" min="0" max="1" step="0.01" value="0.2"></div><div id="vpRow"><button class="kbtn small" id="vpPlay"><svg class="ipl" viewBox="0 0 12 12"><path d="M2 1l9 5-9 5z"/></svg><svg class="ipa" viewBox="0 0 12 12"><path d="M2 1h3v10H2zM7 1h3v10H7z"/></svg></button><button class="kbtn small" id="vpStop"><svg viewBox="0 0 12 12"><path d="M2 2h8v8H2z"/></svg></button><span id="vpNow"></span><input id="vpBar" class="kslider" type="range" min="0" max="1" step="0.001" value="0"><span id="vpEnd"></span></div></div>
       </div></div>
       <div class="panel" id="vArrayP"><div class="phead" id="vArrayHead">Sounds</div><div class="pbody">
         <div id="vArrBtns"><button class="kbtn small" id="vAdd" data-tip="Add an empty entry">+</button><button class="kbtn small" id="vEmpty">Clear All</button></div>

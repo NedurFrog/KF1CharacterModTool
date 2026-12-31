@@ -16,6 +16,7 @@ import uuid
 import kf_paths
 
 GAME, MESH, SND, REF, MEMT = "kfgame:", "kfmesh:", "kfsnd:", "kfref:", "memtex:"
+WAV = "kfwav:"                    # kfwav:<n>|<file.wav>: that file as a voiceline of its own, next to a renamed one made from it
 
 # Killing Floor materials a character can point at instead of carrying a copy
 # (stored in the .utx as an import, the way UnrealEd does it)
@@ -29,6 +30,7 @@ _mem = {}                        # small in-memory store for this session
 _memtex = {}                     # pictures made inside the tool (a cropped portrait): .dds bytes, kept while the app runs
 _MEM_MAX = 48
 _ovr = {}                        # path -> sound bytes that stand in for the file until the voicepack is saved (Compress)
+_pins = {}                       # .wav path -> its bytes when its voiceline was renamed: the file can be replaced and imported again
 _hist, _cur = {}, {}             # path -> [None (the file itself), compress 1, compress 2 ...] and which of them is in use (for undo)
 
 
@@ -127,6 +129,15 @@ def clear_override(prefix=None):
 _texovr = {}                     # "kfgame:Pkg.Tex" -> .dds bytes that replace a saved texture until it is written (Reimport)
 
 
+def pin(path):
+    if path not in _pins and not path.startswith((GAME, MESH, SND, REF, MEMT)):
+        _pins[path] = read_bytes(path)
+
+
+def unpin(path):
+    return _pins.pop(path, None) is not None
+
+
 def override_texture(path, data):
     _texovr[path] = data
 
@@ -146,6 +157,10 @@ def read_bytes(path):
         return _texovr[path]
     if path in _ovr:
         return _ovr[path]
+    if path in _pins:
+        return _pins[path]
+    if path.startswith(WAV):
+        path = path.split("|", 1)[1]
     if not is_virtual(path):
         import kf_tex
         if kf_tex.is_image(path):                   # a picture: handed on as the .dds it becomes when saved

@@ -924,7 +924,20 @@ class Api:
     def voice_import(self):
         return [self._line(p) for p in self.pick_files("wav")]
 
+    def voice_pin(self, path):
+        """A voiceline was renamed: it keeps this audio, whatever is done to the file it came from."""
+        try:
+            kf_vfs.pin(path)
+        except OSError:
+            pass
+
+    def voice_unpin(self, paths):
+        """These files are imported again: read from the disk. Returns the ones whose info changed by that."""
+        return [self._line(p) for p in paths or [] if kf_vfs.unpin(p)]
+
     def voice_line(self, path):
+        kf_vfs.unpin(path)                             # Reimport: the file as it is now, not a compressed copy of it
+        kf_vfs.set_version(path, 0)
         return self._line(path)
 
     def voice_create(self, fname):
@@ -1026,6 +1039,7 @@ class Api:
             r = kf_voice.build_voicepack(name, groups, kf_vfs.read_bytes,
                                          lambda p: kf_vfs.display_name(p), log=lines.append, fname=fname,
                                          objects=objects, names=names)
+            self._voice_sources_saved(r["path"], groups, r.pop("stored"))
             for p in [p for p in list(kf_vfs._mem) if p.startswith(kf_vfs.SND)]:
                 kf_vfs.forget(p)                     # that .uax changed on disk
             kf_vfs.clear_override(kf_voice.sound_ref(os.path.join(cm.KF_DIR or "", "Sounds", fname or "KF_%sVoice.uax" % name), ""))
@@ -1035,6 +1049,74 @@ class Api:
             return {"error": str(e), "log": lines}
         r["log"] = lines
         return r
+
+    @staticmethod
+    def _voice_source(path):
+        """The .wav a voiceline comes from: the file itself, or what was remembered when its voicepack was saved."""
+        if path.startswith(kf_vfs.SND):
+            uax, name = path[len(kf_vfs.SND):].rsplit("|", 1)
+            return kf_paths.voice_sources(uax).get(name.lower())
+        return path.split("|", 1)[1] if path.startswith(kf_vfs.WAV) else path
+
+    def _voice_sources_saved(self, uax, groups, stored):
+        found = {}
+        for p in {p: 1 for g in groups.values() for p in g or [] if p}:
+            obj, src = stored.get(p.lower()), self._voice_source(p)
+            if obj and src:
+                found.setdefault(obj.lower(), src)
+        kf_paths.remember_voice_sources(uax, found)
+
+    def voice_source(self, path, name="", others=None):
+        """For Reimport: {'path': the .wav it came from, 'dir': where to look for it when it is not found}. Not known or
+        gone: the file of the same name in a folder the voicepack's other sounds came from (`others`: the open ones)."""
+        src = self._voice_source(path)
+        if src and os.path.isfile(src):
+            return {"path": src}
+        near, names = [self._voice_source(p) for p in others or []], [name]
+        if path.startswith(kf_vfs.SND):
+            uax, stored = path[len(kf_vfs.SND):].rsplit("|", 1)
+            near += kf_paths.voice_sources(uax).values()
+            names.insert(0, stored)                    # renamed since: the file still has the old name
+        dirs = [os.path.dirname(p) for p in near if p]
+        dirs = sorted(dict.fromkeys(dirs), key=dirs.count, reverse=True)      # where most of them came from first
+        if src:
+            names.insert(0, os.path.splitext(os.path.basename(src))[0])
+            dirs.insert(0, os.path.dirname(src))
+        for d in dirs:
+            for n in names:
+                if n and os.path.isfile(os.path.join(d, n + ".wav")):
+                    return {"path": os.path.join(d, n + ".wav")}
+        return {"path": None, "dir": next((d for d in dirs if os.path.isdir(d)), None)}
+
+    @staticmethod
+    def _voice_export_names(items, folder):
+        """[(path, file)] - <voiceline name>.wav each; names that clash get _2, _3."""
+        out, used = [], set()
+        for it in items or []:
+            base = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", it["name"]).strip(" .") or "Sound"
+            n, k = base, 2
+            while n.lower() in used:
+                n = "%s_%d" % (base, k); k += 1
+            used.add(n.lower())
+            out.append((it["path"], os.path.join(folder, n + ".wav")))
+        return out
+
+    def voice_export_check(self, items, folder):
+        """The files an export would replace."""
+        return {"exists": [os.path.basename(f) for _, f in self._voice_export_names(items, folder) if os.path.exists(f)]}
+
+    def voice_export(self, items, folder):
+        """Writes the voicelines [{path, name}] as they sound now (compressed, not saved yet ...) into `folder`."""
+        done, errors = 0, []
+        for path, f in self._voice_export_names(items, folder):
+            try:
+                data = kf_vfs.read_bytes(path)
+                with open(f, "wb") as fh:
+                    fh.write(data)
+                done += 1
+            except Exception as e:  # noqa: BLE001
+                errors.append("%s: %s" % (os.path.basename(f), e))
+        return {"done": done, "errors": errors}
 
     def voice_hashes(self, paths):
         """{path: hash of its audio}; a voiceline that can't be read is left out."""
@@ -2135,9 +2217,9 @@ class Api:
         _dnd_state["paths"].clear()
         return paths
 
-    def pick_files(self, kind="wav"):
+    def pick_files(self, kind="wav", start=None):
         """Several files at once (voicelines)."""
-        start = self._last_dir.get(kind) or HERE
+        start = start or self._last_dir.get(kind) or HERE
         if self._window is not None:
             import webview
             mode = webview.FileDialog.OPEN if hasattr(webview, "FileDialog") else webview.OPEN_DIALOG
@@ -2399,9 +2481,9 @@ class Api:
         ext = {"jpeg": "jpg", "tiff": "tif"}.get(ext, ext)
         return ext if ext in ("png", "jpg", "dds", "tga", "tif", "bmp") else None
 
-    def export_folder(self):
-        """Folder dialog for exporting several textures."""
-        start = self._last_dir.get("export") or HERE
+    def export_folder(self, kind="export"):
+        """Folder dialog for exporting several textures (or voicelines: kind 'voiceexport')."""
+        start = self._last_dir.get(kind) or HERE
         if not os.path.isdir(start):
             start = HERE
         try:
@@ -2419,7 +2501,7 @@ class Api:
         except Exception as e:  # noqa: BLE001
             return {"error": str(e)}
         if path:
-            self._last_dir["export"] = path
+            self._last_dir[kind] = path
         return {"path": path or None}
 
     def export_pick(self, name, multi=False, default_dir="Character_T"):
